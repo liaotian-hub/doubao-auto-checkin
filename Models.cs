@@ -83,7 +83,7 @@ namespace DailyCheckIn
 
     public static class StorageManager
     {
-        public const string AppVersion = "1.1.0";
+        public const string AppVersion = "1.2.0";
 
         public static string DataDir
         {

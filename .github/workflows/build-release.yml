@@ -1,0 +1,104 @@
+name: Build & Release (Windows + macOS)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version number without v prefix (e.g. 1.2.0)'
+        required: false
+        default: '1.2.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Windows single-file exe and zip
+        shell: pwsh
+        run: |
+          $ver = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart('v') } else { "${{ inputs.version }}" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Version $ver
+          New-Item -ItemType Directory -Force -Path .\artifacts | Out-Null
+          Copy-Item ".\DoubaoAutoCheckIn-v$ver-win-x64.zip" .\artifacts\
+          Copy-Item ".\DoubaoAutoCheckIn-v$ver-win-x64.exe" .\artifacts\
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: artifacts/*
+
+  build-macos:
+    name: Build macOS (Universal arm64 + x86_64)
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build macOS Universal app bundle
+        run: |
+          VER=$(if [ "${{ github.ref_type }}" = "tag" ]; then echo "${{ github.ref_name }}" | sed 's/^v//'; else echo "${{ inputs.version }}"; fi)
+          chmod +x ./mac/build_mac.sh
+          ./mac/build_mac.sh "$VER"
+          mkdir -p ./artifacts
+          cp "./DoubaoAutoCheckIn-v${VER}-macos-universal.zip" ./artifacts/
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dist
+          path: artifacts/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          VER="${TAG#v}"
+          ls -la release-assets/
+
+          cat <<EOF | sed 's/^          //' > release_notes.md
+          ## 豆包每日自动签到助手 ${TAG}（Windows + macOS 双平台版）
+
+          ### 本次重磅更新
+          - **新增 macOS 原生菜单栏版**：使用纯原生 Swift 开发，编译为 **Universal 通用二进制**，同时原生支持 **Apple Silicon MacBook Air / Pro（M1 / M2 / M3 / M4）与 Intel Mac**！
+          - **macOS 同样支持不关机全场景自动签到**：开机自启（LaunchAgent）、合盖/休眠唤醒与解锁屏幕自动签到、跨天定时巡检（默认 09:00）、失败 30 分钟冷却防刷屏。
+          - **macOS 双引擎识别**：优先苹果原生辅助功能控件树（AXUIElement），兜底苹果内置 **Vision 本地中文 OCR**，零依赖、不联网。
+          - **内置权限一键引导**：Mac 版主界面顶部自带「辅助功能」与「屏幕录制」状态检测及一键跳转系统设置按钮。
+          - **Windows 版同步更新至 ${TAG}**：延续 52 KB 单文件绿色版，保留开机 + 不关机跨天/解锁自动签到与自动最小化。
+
+          ### 下载选择指南
+          - **Windows 电脑（Win10 / Win11 64位）**：下载 \`DoubaoAutoCheckIn-v${VER}-win-x64.zip\`（推荐，含说明）或单文件 \`DoubaoAutoCheckIn-v${VER}-win-x64.exe\`。
+          - **苹果电脑（MacBook Air / Pro，M 芯片 & Intel 通用）**：下载 \`DoubaoAutoCheckIn-v${VER}-macos-universal.zip\`，解压后拖入「应用程序」文件夹，按内附《使用说明_Mac版.txt》30 秒完成首次放行与授权即可。
+          EOF
+
+          gh release create "$TAG" \
+            "release-assets/DoubaoAutoCheckIn-v${VER}-macos-universal.zip#DoubaoAutoCheckIn-v${VER}-macos-universal.zip（macOS 通用版：支持 MacBook Air M芯片 & Intel）" \
+            "release-assets/DoubaoAutoCheckIn-v${VER}-win-x64.zip#DoubaoAutoCheckIn-v${VER}-win-x64.zip（Windows 64位推荐：内含程序与使用说明）" \
+            "release-assets/DoubaoAutoCheckIn-v${VER}-win-x64.exe#DoubaoAutoCheckIn-v${VER}-win-x64.exe（Windows 单文件绿色版）" \
+            --title "${TAG} - Windows + macOS 双平台正式版" \
+            --notes-file release_notes.md

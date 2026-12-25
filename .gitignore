@@ -1,8 +1,12 @@
 # Build outputs & release archives (distributed via GitHub Releases)
 dist/
+mac/build/
+mac/dist/
+artifacts/
 *.exe
 *.zip
 *.pdb
+*.app/
 
 # Logs & temporary files
 *.log

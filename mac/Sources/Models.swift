@@ -1,0 +1,126 @@
+import Foundation
+
+enum PostActionMode: Int, Codable {
+    case hideApp = 0
+    case minimizeWindow = 1
+    case keepOpen = 2
+}
+
+struct AppConfig: Codable {
+    var doubaoAppPath: String = ""
+    var autoStart: Bool = true
+    var startupDelaySeconds: Int = 25
+    var postAction: Int = PostActionMode.hideApp.rawValue
+    var onlyOncePerDay: Bool = true
+    var enableBackgroundWatch: Bool = true
+    var dailyCheckHour: Int = 9
+    var dailyCheckMinute: Int = 0
+    var waitSeconds: Int = 18
+}
+
+struct CheckInState: Codable {
+    var lastDate: String = ""
+    var lastMessage: String = "尚未签到"
+}
+
+enum CheckResultStatus {
+    case success
+    case alreadyDone
+    case skipped
+    case notFoundOrMaybeDone
+    case failed
+}
+
+struct CheckResult {
+    let status: CheckResultStatus
+    let message: String
+
+    var countsAsDoneToday: Bool {
+        return status == .success || status == .alreadyDone
+    }
+}
+
+final class StorageManager {
+    static let appVersion = "1.2.0"
+
+    static var dataDir: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = base.appendingPathComponent("DoubaoAutoCheckIn", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static var logDir: URL {
+        let dir = dataDir.appendingPathComponent("logs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static var configURL: URL { dataDir.appendingPathComponent("config.json") }
+    static var stateURL: URL { dataDir.appendingPathComponent("state.json") }
+
+    static func todayString() -> String {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        df.locale = Locale(identifier: "en_US_POSIX")
+        return df.string(from: Date())
+    }
+
+    static func timeString() -> String {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm:ss"
+        df.locale = Locale(identifier: "en_US_POSIX")
+        return df.string(from: Date())
+    }
+
+    static func loadConfig() -> AppConfig {
+        if let data = try? Data(contentsOf: configURL),
+           var cfg = try? JSONDecoder().decode(AppConfig.self, from: data) {
+            if cfg.startupDelaySeconds < 5 { cfg.startupDelaySeconds = 25 }
+            if cfg.waitSeconds < 5 { cfg.waitSeconds = 18 }
+            if cfg.dailyCheckHour < 0 || cfg.dailyCheckHour > 23 { cfg.dailyCheckHour = 9 }
+            if cfg.dailyCheckMinute < 0 || cfg.dailyCheckMinute > 59 { cfg.dailyCheckMinute = 0 }
+            return cfg
+        }
+        return AppConfig()
+    }
+
+    static func saveConfig(_ config: AppConfig) {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(config) {
+            try? data.write(to: configURL)
+        }
+    }
+
+    static func loadState() -> CheckInState {
+        if let data = try? Data(contentsOf: stateURL),
+           let st = try? JSONDecoder().decode(CheckInState.self, from: data) {
+            return st
+        }
+        return CheckInState()
+    }
+
+    static func saveState(_ state: CheckInState) {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted]
+        if let data = try? enc.encode(state) {
+            try? data.write(to: stateURL)
+        }
+    }
+
+    static func appendLog(_ message: String) {
+        let line = "[\(timeString())] \(message)\n"
+        let logFile = logDir.appendingPathComponent("\(todayString()).log")
+        guard let data = line.data(using: .utf8) else { return }
+        if FileManager.default.fileExists(atPath: logFile.path) {
+            if let fh = try? FileHandle(forWritingTo: logFile) {
+                fh.seekToEndOfFile()
+                fh.write(data)
+                try? fh.close()
+            }
+        } else {
+            try? data.write(to: logFile)
+        }
+    }
+}
