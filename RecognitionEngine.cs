@@ -1,0 +1,537 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Automation;
+using Windows.Globalization;
+using Windows.Graphics.Imaging;
+using Windows.Media.Ocr;
+using Windows.Storage.Streams;
+
+namespace DailyCheckIn
+{
+    public class OcrTextHit
+    {
+        public string Text { get; set; }
+        public RectangleF Bounds { get; set; }
+        public Point Center
+        {
+            get
+            {
+                return new Point(
+                    (int)Math.Round(Bounds.X + Bounds.Width / 2f),
+                    (int)Math.Round(Bounds.Y + Bounds.Height / 2f));
+            }
+        }
+    }
+
+    public enum DetectionOutcome
+    {
+        FoundButton,
+        AlreadySignedIn,
+        NotFound
+    }
+
+    public class DetectionResult
+    {
+        public DetectionOutcome Outcome { get; set; }
+        public Point ScreenClickPoint { get; set; }
+        public string Source { get; set; }
+        public string Detail { get; set; }
+    }
+
+    public static class RecognitionEngine
+    {
+        private static OcrEngine _ocrEngine;
+        private static readonly object _ocrLock = new object();
+
+        private static OcrEngine GetOcrEngine()
+        {
+            lock (_ocrLock)
+            {
+                if (_ocrEngine == null)
+                {
+                    try
+                    {
+                        _ocrEngine = OcrEngine.TryCreateFromLanguage(new Language("zh-Hans-CN"));
+                    }
+                    catch { }
+                    if (_ocrEngine == null)
+                    {
+                        try
+                        {
+                            _ocrEngine = OcrEngine.TryCreateFromUserProfileLanguages();
+                        }
+                        catch { }
+                    }
+                }
+                return _ocrEngine;
+            }
+        }
+
+        public static bool IsOcrAvailable()
+        {
+            return GetOcrEngine() != null;
+        }
+
+        public static Rectangle ComputeBottomLeftRoi(NativeWin32.RECT winRect)
+        {
+            int roiW = Math.Min(winRect.Width, Math.Max(420, (int)(winRect.Width * 0.42)));
+            int roiH = Math.Min(winRect.Height, Math.Max(400, (int)(winRect.Height * 0.48)));
+            return new Rectangle(winRect.Left, winRect.Bottom - roiH, roiW, roiH);
+        }
+
+        public static DetectionResult DetectDoubao(IntPtr hWnd, NativeWin32.RECT winRect)
+        {
+            // 1. Try UI Automation first (fast, DPI/theme independent)
+            var uiaRes = TryDetectDoubaoByUia(hWnd, winRect);
+            if (uiaRes.Outcome != DetectionOutcome.NotFound)
+            {
+                return uiaRes;
+            }
+
+            // 2. Fallback to Dual-Channel Enhanced Windows Native OCR on Bottom-Left ROI
+            Rectangle roi = ComputeBottomLeftRoi(winRect);
+            using (var bmp = NativeWin32.CaptureScreenRegion(roi))
+            {
+                if (bmp == null)
+                {
+                    return new DetectionResult { Outcome = DetectionOutcome.NotFound, Detail = "截图区域无效" };
+                }
+                var localRes = AnalyzeDoubaoBitmap(bmp);
+                if (localRes.Outcome == DetectionOutcome.FoundButton)
+                {
+                    localRes.ScreenClickPoint = new Point(
+                        roi.Left + localRes.ScreenClickPoint.X,
+                        roi.Top + localRes.ScreenClickPoint.Y);
+                }
+                return localRes;
+            }
+        }
+
+        public static DetectionResult AnalyzeDoubaoBitmap(Bitmap bmp)
+        {
+            var normalHits = RunOcrChannelNormal(bmp, 3);
+            var buttonHits = RunOcrChannelButton(bmp, 3);
+
+            // Check if already signed in
+            foreach (var h in Concat(normalHits, buttonHits))
+            {
+                if (IsDoubaoAlreadySignedText(h.Text))
+                {
+                    return new DetectionResult
+                    {
+                        Outcome = DetectionOutcome.AlreadySignedIn,
+                        Source = "OCR",
+                        Detail = "检测到已签到状态(" + h.Text + ")"
+                    };
+                }
+            }
+
+            // Find anchor card ("今日签到" / "200额度" / "额度可用于")
+            OcrTextHit cardAnchor = null;
+            foreach (var h in normalHits)
+            {
+                if (IsDoubaoCardText(h.Text))
+                {
+                    cardAnchor = h;
+                    break;
+                }
+            }
+
+            // Prefer button channel hit ("立即签到" / fuzzy)
+            OcrTextHit bestBtn = FindBestMatch(buttonHits, IsDoubaoButtonText, cardAnchor);
+            if (bestBtn == null)
+            {
+                bestBtn = FindBestMatch(normalHits, IsDoubaoButtonText, cardAnchor);
+            }
+
+            if (bestBtn != null)
+            {
+                return new DetectionResult
+                {
+                    Outcome = DetectionOutcome.FoundButton,
+                    ScreenClickPoint = bestBtn.Center,
+                    Source = "OCR-按钮通道",
+                    Detail = "识别到按钮[" + bestBtn.Text + "]" + (cardAnchor != null ? "，卡片[" + cardAnchor.Text + "]" : "")
+                };
+            }
+
+            return new DetectionResult
+            {
+                Outcome = DetectionOutcome.NotFound,
+                Source = "OCR",
+                Detail = cardAnchor != null ? "看到卡片[" + cardAnchor.Text + "]但未识别到签到按钮" : "未检测到豆包签到卡片"
+            };
+        }
+
+        private static DetectionResult TryDetectDoubaoByUia(IntPtr hWnd, NativeWin32.RECT winRect)
+        {
+            try
+            {
+                var root = AutomationElement.FromHandle(hWnd);
+                if (root == null) return new DetectionResult { Outcome = DetectionOutcome.NotFound };
+
+                Rectangle roi = ComputeBottomLeftRoi(winRect);
+                var condition = new OrCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+
+                var elements = root.FindAll(TreeScope.Descendants, condition);
+                if (elements == null || elements.Count == 0)
+                    return new DetectionResult { Outcome = DetectionOutcome.NotFound };
+
+                int limit = Math.Min(elements.Count, 400);
+                for (int i = 0; i < limit; i++)
+                {
+                    AutomationElement el = null;
+                    try { el = elements[i]; } catch { continue; }
+                    if (el == null) continue;
+
+                    string name = "";
+                    System.Windows.Rect rect;
+                    try
+                    {
+                        name = CleanText(el.Current.Name);
+                        if (string.IsNullOrEmpty(name)) continue;
+                        rect = el.Current.BoundingRectangle;
+                    }
+                    catch { continue; }
+
+                    if (rect.IsEmpty || rect.Width <= 4 || rect.Height <= 4) continue;
+                    int cx = (int)Math.Round(rect.Left + rect.Width / 2.0);
+                    int cy = (int)Math.Round(rect.Top + rect.Height / 2.0);
+                    if (!roi.Contains(cx, cy)) continue;
+
+                    if (IsDoubaoAlreadySignedText(name))
+                    {
+                        return new DetectionResult
+                        {
+                            Outcome = DetectionOutcome.AlreadySignedIn,
+                            Source = "UIA",
+                            Detail = "UIA检测到[" + name + "]"
+                        };
+                    }
+                    if (IsDoubaoButtonText(name))
+                    {
+                        return new DetectionResult
+                        {
+                            Outcome = DetectionOutcome.FoundButton,
+                            ScreenClickPoint = new Point(cx, cy),
+                            Source = "UIA",
+                            Detail = "UIA定位到按钮[" + name + "]"
+                        };
+                    }
+                }
+            }
+            catch { }
+
+            return new DetectionResult { Outcome = DetectionOutcome.NotFound };
+        }
+
+        private static List<OcrTextHit> RunOcrChannelNormal(Bitmap src, int scale)
+        {
+            using (var prepared = PrepareNormalImage(src, scale))
+            {
+                return RecognizeBitmap(prepared, scale);
+            }
+        }
+
+        private static List<OcrTextHit> RunOcrChannelButton(Bitmap src, int scale)
+        {
+            using (var prepared = PrepareButtonExtractImage(src, scale))
+            {
+                return RecognizeBitmap(prepared, scale);
+            }
+        }
+
+        private static Bitmap PrepareNormalImage(Bitmap src, int scale)
+        {
+            var scaled = new Bitmap(src.Width * scale, src.Height * scale, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(scaled))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(src, 0, 0, scaled.Width, scaled.Height);
+            }
+
+            // Auto-invert if user is in Dark Mode (average luminance < 115) so light text becomes dark on white
+            var rect = new Rectangle(0, 0, scaled.Width, scaled.Height);
+            var data = scaled.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+            try
+            {
+                int bytes = Math.Abs(data.Stride) * scaled.Height;
+                byte[] buf = new byte[bytes];
+                Marshal.Copy(data.Scan0, buf, 0, bytes);
+
+                long totalLuma = 0;
+                int sampleCount = 0;
+                for (int i = 0; i < bytes; i += 16)
+                {
+                    int b = buf[i], g = buf[i + 1], r = buf[i + 2];
+                    totalLuma += (299 * r + 587 * g + 114 * b) / 1000;
+                    sampleCount++;
+                }
+
+                if (sampleCount > 0 && (totalLuma / sampleCount) < 115)
+                {
+                    for (int i = 0; i < bytes; i += 4)
+                    {
+                        buf[i] = (byte)(255 - buf[i]);
+                        buf[i + 1] = (byte)(255 - buf[i + 1]);
+                        buf[i + 2] = (byte)(255 - buf[i + 2]);
+                    }
+                    Marshal.Copy(buf, 0, data.Scan0, bytes);
+                }
+            }
+            finally
+            {
+                scaled.UnlockBits(data);
+            }
+
+            return scaled;
+        }
+
+        private static Bitmap PrepareButtonExtractImage(Bitmap orig, int scale)
+        {
+            int w = orig.Width * scale;
+            int h = orig.Height * scale;
+            var scaled = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(scaled))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(orig, 0, 0, w, h);
+            }
+
+            var rect = new Rectangle(0, 0, w, h);
+            var data = scaled.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+            try
+            {
+                int stride = data.Stride;
+                int bytes = Math.Abs(stride) * h;
+                byte[] buf = new byte[bytes];
+                Marshal.Copy(data.Scan0, buf, 0, bytes);
+
+                byte[] luma = new byte[w * h];
+                byte[] sat = new byte[w * h];
+                bool[] darkBg = new bool[w * h];
+
+                for (int y = 0; y < h; y++)
+                {
+                    int rowOffset = y * stride;
+                    int idxRow = y * w;
+                    for (int x = 0; x < w; x++)
+                    {
+                        int p = rowOffset + x * 4;
+                        int b = buf[p], g = buf[p + 1], r = buf[p + 2];
+                        int l = (299 * r + 587 * g + 114 * b) / 1000;
+                        int maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                        int minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+                        int s = maxC - minC;
+
+                        int idx = idxRow + x;
+                        luma[idx] = (byte)l;
+                        sat[idx] = (byte)s;
+                        if (l < 130 || s > 85) darkBg[idx] = true;
+                    }
+                }
+
+                int radius = 10 * scale;
+                for (int y = 0; y < h; y++)
+                {
+                    int rowOffset = y * stride;
+                    int idxRow = y * w;
+                    for (int x = 0; x < w; x++)
+                    {
+                        int idx = idxRow + x;
+                        bool insideBtn = darkBg[idx];
+                        if (!insideBtn)
+                        {
+                            bool hasL = false, hasR = false, hasU = false, hasD = false;
+                            for (int d = 2; d <= radius; d += 2)
+                            {
+                                if (!hasL && x - d >= 0 && darkBg[idx - d]) hasL = true;
+                                if (!hasR && x + d < w && darkBg[idx + d]) hasR = true;
+                                if (!hasU && y - d >= 0 && darkBg[idx - d * w]) hasU = true;
+                                if (!hasD && y + d < h && darkBg[idx + d * w]) hasD = true;
+                                if ((hasL && hasR) || (hasU && hasD))
+                                {
+                                    insideBtn = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        byte outVal = 255;
+                        if (insideBtn)
+                        {
+                            int whiteness = luma[idx] - sat[idx];
+                            int gv = (int)((230 - whiteness) * 255.0 / 140.0);
+                            if (gv < 0) gv = 0;
+                            if (gv > 255) gv = 255;
+                            outVal = (byte)gv;
+                        }
+
+                        int p = rowOffset + x * 4;
+                        buf[p] = outVal;
+                        buf[p + 1] = outVal;
+                        buf[p + 2] = outVal;
+                        buf[p + 3] = 255;
+                    }
+                }
+
+                Marshal.Copy(buf, 0, data.Scan0, bytes);
+            }
+            finally
+            {
+                scaled.UnlockBits(data);
+            }
+
+            return scaled;
+        }
+
+        private static List<OcrTextHit> RecognizeBitmap(Bitmap bmp, int scale)
+        {
+            var results = new List<OcrTextHit>();
+            var engine = GetOcrEngine();
+            if (engine == null) return results;
+
+            try
+            {
+                using (var ms = new MemoryStream())
+                {
+                    bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                    ms.Position = 0;
+                    var ocrRes = RecognizeStreamSync(engine, ms);
+                    if (ocrRes == null) return results;
+
+                    foreach (var line in ocrRes.Lines)
+                    {
+                        double minX = double.MaxValue, minY = double.MaxValue;
+                        double maxX = 0, maxY = 0;
+                        foreach (var w in line.Words)
+                        {
+                            var r = w.BoundingRect;
+                            if (r.X < minX) minX = r.X;
+                            if (r.Y < minY) minY = r.Y;
+                            if (r.X + r.Width > maxX) maxX = r.X + r.Width;
+                            if (r.Y + r.Height > maxY) maxY = r.Y + r.Height;
+                        }
+                        if (minX >= maxX || minY >= maxY) continue;
+
+                        string clean = CleanText(line.Text);
+                        if (string.IsNullOrEmpty(clean)) continue;
+
+                        results.Add(new OcrTextHit
+                        {
+                            Text = clean,
+                            Bounds = new RectangleF(
+                                (float)(minX / scale),
+                                (float)(minY / scale),
+                                (float)((maxX - minX) / scale),
+                                (float)((maxY - minY) / scale))
+                        });
+                    }
+                }
+            }
+            catch { }
+
+            return results;
+        }
+
+        private static T WaitOp<T>(Windows.Foundation.IAsyncOperation<T> op)
+        {
+            using (var ev = new ManualResetEventSlim(false))
+            {
+                op.Completed = (info, status) => ev.Set();
+                if (op.Status == Windows.Foundation.AsyncStatus.Started)
+                    ev.Wait(5000);
+                return op.GetResults();
+            }
+        }
+
+        private static OcrResult RecognizeStreamSync(OcrEngine engine, MemoryStream ms)
+        {
+            byte[] bytes = ms.ToArray();
+            using (var ras = new InMemoryRandomAccessStream())
+            {
+                using (var writer = new DataWriter(ras.GetOutputStreamAt(0)))
+                {
+                    writer.WriteBytes(bytes);
+                    WaitOp(writer.StoreAsync());
+                    WaitOp(writer.FlushAsync());
+                    writer.DetachStream();
+                }
+                ras.Seek(0);
+                var decoder = WaitOp(BitmapDecoder.CreateAsync(ras));
+                using (var sb = WaitOp(decoder.GetSoftwareBitmapAsync()))
+                {
+                    return WaitOp(engine.RecognizeAsync(sb));
+                }
+            }
+        }
+
+        private static string CleanText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            return Regex.Replace(text, @"\s+", "").Trim();
+        }
+
+        private static bool IsDoubaoAlreadySignedText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            return text.Contains("已签到") || text.Contains("今日已签") || text.Contains("明日再来");
+        }
+
+        private static bool IsDoubaoCardText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            return text.Contains("今日签到") || text.Contains("签到领") || text.Contains("200额度") || text.Contains("完成工作任务");
+        }
+
+        private static bool IsDoubaoButtonText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            if (text.Contains("已签")) return false;
+            if (text.Contains("今日签到")) return false;
+            if (text.Contains("立即签到") || text.Contains("马上签到") || text.Contains("点击签到") || text == "签到")
+                return true;
+            if (text.Contains("立即") && (text.Contains("签") || text.Contains("筌") || text.Contains("到")))
+                return true;
+            return false;
+        }
+
+        private static OcrTextHit FindBestMatch(List<OcrTextHit> hits, Predicate<string> matcher, OcrTextHit anchor)
+        {
+            OcrTextHit best = null;
+            double bestDist = double.MaxValue;
+            foreach (var h in hits)
+            {
+                if (!matcher(h.Text)) continue;
+                if (anchor == null) return h;
+
+                double dy = h.Center.Y - anchor.Center.Y;
+                double dx = Math.Abs(h.Center.X - anchor.Center.X);
+                if (dy < -10 || dy > 220 || dx > 260) continue;
+
+                double dist = dx + dy * 1.5;
+                if (dist < bestDist)
+                {
+                    bestDist = dist;
+                    best = h;
+                }
+            }
+            return best;
+        }
+
+        private static IEnumerable<OcrTextHit> Concat(List<OcrTextHit> a, List<OcrTextHit> b)
+        {
+            foreach (var x in a) yield return x;
+            foreach (var x in b) yield return x;
+        }
+    }
+}

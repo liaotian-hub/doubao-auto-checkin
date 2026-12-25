@@ -1,0 +1,19 @@
+# Build outputs & release archives (distributed via GitHub Releases)
+dist/
+*.exe
+*.zip
+*.pdb
+
+# Logs & temporary files
+*.log
+*.tmp
+out_*.txt
+
+# IDE / OS metadata
+.vs/
+.vscode/
+bin/
+obj/
+Thumbs.db
+Desktop.ini
+.DS_Store
