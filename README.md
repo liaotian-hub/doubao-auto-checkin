@@ -25,7 +25,7 @@
 
 ## 快速使用（推荐）
 
-1. 前往本仓库右侧 [**Releases**](https://github.com/liaotian-hub/doubao-auto-checkin/releases) 页面，下载最新版 `豆包每日自动签到助手-v1.0.0.zip`（或直接下载 `豆包每日自动签到助手.exe`）。
+1. 前往本仓库右侧 [**Releases**](https://github.com/liaotian-hub/doubao-auto-checkin/releases) 页面，下载最新版 `DoubaoAutoCheckIn-v1.0.0-win-x64.zip`（内含 `豆包每日自动签到助手.exe` 与使用说明），或直接下载单文件 `DoubaoAutoCheckIn-v1.0.0-win-x64.exe`。
 2. 将 `豆包每日自动签到助手.exe` 解压并放到一个固定目录（如 `D:\工具\` 或桌面，不要在压缩包内直接双击运行）。
 3. 双击运行：
    - 确认界面中已自动识别出本机豆包路径（如未识别可点击右侧「选择...」手动指定）；
