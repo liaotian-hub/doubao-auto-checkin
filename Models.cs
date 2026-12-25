@@ -24,6 +24,11 @@ namespace DailyCheckIn
         [DataMember] public bool MinimizeToTray { get; set; }
         [DataMember] public int WaitSeconds { get; set; }
 
+        // v1.1.0: Background cross-day & unlock auto check-in
+        [DataMember] public bool EnableBackgroundWatch { get; set; }
+        [DataMember] public int DailyCheckHour { get; set; }
+        [DataMember] public int DailyCheckMinute { get; set; }
+
         public AppConfig()
         {
             DoubaoPath = "";
@@ -33,6 +38,9 @@ namespace DailyCheckIn
             OnlyOncePerDay = true;
             MinimizeToTray = true;
             WaitSeconds = 18;
+            EnableBackgroundWatch = true;
+            DailyCheckHour = 9;
+            DailyCheckMinute = 0;
         }
     }
 
@@ -75,6 +83,8 @@ namespace DailyCheckIn
 
     public static class StorageManager
     {
+        public const string AppVersion = "1.1.0";
+
         public static string DataDir
         {
             get
@@ -111,11 +121,21 @@ namespace DailyCheckIn
             {
                 if (File.Exists(ConfigPath))
                 {
-                    var cfg = Deserialize<AppConfig>(File.ReadAllText(ConfigPath, Encoding.UTF8));
+                    string raw = File.ReadAllText(ConfigPath, Encoding.UTF8);
+                    var cfg = Deserialize<AppConfig>(raw);
                     if (cfg != null)
                     {
                         if (cfg.StartupDelaySeconds < 0) cfg.StartupDelaySeconds = 25;
                         if (cfg.WaitSeconds < 5) cfg.WaitSeconds = 18;
+                        // Migrate v1.0 config cleanly: default EnableBackgroundWatch = true & 09:00
+                        if (raw.IndexOf("EnableBackgroundWatch", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            cfg.EnableBackgroundWatch = true;
+                            cfg.DailyCheckHour = 9;
+                            cfg.DailyCheckMinute = 0;
+                        }
+                        if (cfg.DailyCheckHour < 0 || cfg.DailyCheckHour > 23) cfg.DailyCheckHour = 9;
+                        if (cfg.DailyCheckMinute < 0 || cfg.DailyCheckMinute > 59) cfg.DailyCheckMinute = 0;
                         return cfg;
                     }
                 }

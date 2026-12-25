@@ -3,12 +3,7 @@ $projDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $distDir = Join-Path $projDir "dist"
 if (-not (Test-Path $distDir)) { New-Item -ItemType Directory -Path $distDir | Out-Null }
 
-# Clean old dual-app exe if present
-$oldExe = Join-Path $distDir "每日自动签到助手.exe"
-if (Test-Path $oldExe) { Remove-Item $oldExe -Force }
-$oldZip = Join-Path $projDir "每日自动签到助手_发给同事版.zip"
-if (Test-Path $oldZip) { Remove-Item $oldZip -Force }
-
+$version = "1.1.0"
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $fw  = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
 $wm  = "C:\Windows\System32\WinMetadata"
@@ -57,9 +52,11 @@ if ($LASTEXITCODE -ne 0) {
     throw "Compilation failed with exit code $LASTEXITCODE"
 }
 
-$zipPath = Join-Path $projDir "豆包每日自动签到助手_发给同事版.zip"
+$zipPath = Join-Path $projDir ("DoubaoAutoCheckIn-v{0}-win-x64.zip" -f $version)
+$enExePath = Join-Path $projDir ("DoubaoAutoCheckIn-v{0}-win-x64.exe" -f $version)
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 Compress-Archive -Path "$distDir\*" -DestinationPath $zipPath
+Copy-Item $outExe $enExePath -Force
 
 $info = Get-Item $outExe
 $zinfo = Get-Item $zipPath

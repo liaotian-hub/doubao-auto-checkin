@@ -6,6 +6,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace DailyCheckIn
 {
@@ -19,6 +20,18 @@ namespace DailyCheckIn
         private bool _isRunning;
         private bool _reallyExit;
 
+        // Background cross-day & unlock/resume monitor
+        private System.Windows.Forms.Timer _watchTimer;
+        private string _lastObservedDate;
+        private string _autoRetryDate = "";
+        private int _autoFailCountToday;
+        private DateTime _nextAutoRetryAfterUtc = DateTime.MinValue;
+        private bool _unlockTriggerPending;
+        private readonly object _triggerLock = new object();
+
+        private const int MaxAutoAttemptsPerDay = 3;
+        private const int AutoFailureCooldownMinutes = 30;
+
         private NotifyIcon _trayIcon;
         private Label _lblStatus;
         private TextBox _txtDoubaoPath;
@@ -27,6 +40,8 @@ namespace DailyCheckIn
         private ComboBox _cmbPostAction;
         private CheckBox _chkOncePerDay;
         private CheckBox _chkMinToTray;
+        private CheckBox _chkBackgroundWatch;
+        private DateTimePicker _dtpDailyTime;
         private Button _btnRun;
         private Button _btnStop;
         private TextBox _txtLog;
@@ -36,12 +51,14 @@ namespace DailyCheckIn
             _isAutoStartLaunch = isAutoStartLaunch;
             _config = StorageManager.LoadConfig();
             _state = StorageManager.LoadState();
+            _lastObservedDate = StorageManager.TodayString();
 
             AutoDetectPathIfEmpty();
             SyncAutoStartRegistry();
 
             InitializeUi();
             InitializeTray();
+            InitializeBackgroundWatchers();
 
             _runner.OnLog += AppendLogSafe;
             RefreshStatusLabel();
@@ -70,9 +87,9 @@ namespace DailyCheckIn
 
         private void InitializeUi()
         {
-            this.Text = "豆包每日自动签到助手";
-            this.Size = new Size(600, 540);
-            this.MinimumSize = new Size(560, 480);
+            this.Text = "豆包每日自动签到助手 v" + StorageManager.AppVersion;
+            this.Size = new Size(620, 585);
+            this.MinimumSize = new Size(580, 520);
             this.StartPosition = FormStartPosition.CenterScreen;
             this.Font = new Font("Microsoft YaHei UI", 9.5f);
             this.BackColor = Color.FromArgb(247, 249, 252);
@@ -161,9 +178,9 @@ namespace DailyCheckIn
             // 3. Settings Group
             var grpSet = new GroupBox
             {
-                Text = "开机自启与签到习惯",
+                Text = "开机自启、不关机跨天签到与窗口习惯",
                 Location = new Point(pad, y),
-                Size = new Size(this.ClientSize.Width - pad * 2, 108),
+                Size = new Size(this.ClientSize.Width - pad * 2, 146),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 BackColor = Color.White
             };
@@ -178,7 +195,7 @@ namespace DailyCheckIn
             var lblDelay = new Label
             {
                 Text = "开机延迟(秒):",
-                Location = new Point(236, 28),
+                Location = new Point(242, 28),
                 AutoSize = true
             };
             _numDelay = new NumericUpDown
@@ -186,36 +203,60 @@ namespace DailyCheckIn
                 Minimum = 5,
                 Maximum = 180,
                 Value = Math.Max(5, Math.Min(180, _config.StartupDelaySeconds)),
-                Location = new Point(328, 24),
+                Location = new Point(334, 24),
                 Width = 54
             };
             var lblPost = new Label
             {
                 Text = "签完后:",
-                Location = new Point(394, 28),
+                Location = new Point(402, 28),
                 AutoSize = true
             };
             _cmbPostAction = new ComboBox
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                Location = new Point(448, 24),
-                Width = 104
+                Location = new Point(456, 24),
+                Width = 108
             };
             _cmbPostAction.Items.AddRange(new object[] { "自动最小化", "保持打开", "关闭窗口" });
             _cmbPostAction.SelectedIndex = Math.Max(0, Math.Min(2, _config.PostAction));
 
+            // New row in v1.1.0: Non-shutdown / cross-day / unlock auto check-in
+            _chkBackgroundWatch = new CheckBox
+            {
+                Text = "不关机也自动签到（次日解锁/唤醒，或每天定时巡检）",
+                Checked = _config.EnableBackgroundWatch,
+                Location = new Point(14, 62),
+                AutoSize = true
+            };
+            var lblTime = new Label
+            {
+                Text = "定时:",
+                Location = new Point(414, 64),
+                AutoSize = true
+            };
+            _dtpDailyTime = new DateTimePicker
+            {
+                Format = DateTimePickerFormat.Custom,
+                CustomFormat = "HH:mm",
+                ShowUpDown = true,
+                Location = new Point(456, 60),
+                Width = 76,
+                Value = DateTime.Today.AddHours(_config.DailyCheckHour).AddMinutes(_config.DailyCheckMinute)
+            };
+
             _chkOncePerDay = new CheckBox
             {
-                Text = "每天仅自动签到一次（当天重启不重复打扰）",
+                Text = "每天仅自动签到一次（当天重启/解锁不重复打扰）",
                 Checked = _config.OnlyOncePerDay,
-                Location = new Point(14, 62),
+                Location = new Point(14, 98),
                 AutoSize = true
             };
             _chkMinToTray = new CheckBox
             {
                 Text = "关闭窗口隐藏到托盘",
                 Checked = _config.MinimizeToTray,
-                Location = new Point(350, 62),
+                Location = new Point(372, 98),
                 AutoSize = true
             };
 
@@ -223,16 +264,24 @@ namespace DailyCheckIn
             _chkAutoStart.CheckedChanged += saveHandler;
             _numDelay.ValueChanged += saveHandler;
             _cmbPostAction.SelectedIndexChanged += saveHandler;
+            _chkBackgroundWatch.CheckedChanged += (s, e) =>
+            {
+                _dtpDailyTime.Enabled = _chkBackgroundWatch.Checked;
+                SaveUiToConfig();
+            };
+            _dtpDailyTime.ValueChanged += saveHandler;
             _chkOncePerDay.CheckedChanged += saveHandler;
             _chkMinToTray.CheckedChanged += saveHandler;
+            _dtpDailyTime.Enabled = _chkBackgroundWatch.Checked;
 
             grpSet.Controls.AddRange(new Control[]
             {
                 _chkAutoStart, lblDelay, _numDelay, lblPost, _cmbPostAction,
+                _chkBackgroundWatch, lblTime, _dtpDailyTime,
                 _chkOncePerDay, _chkMinToTray
             });
             this.Controls.Add(grpSet);
-            y += 118;
+            y += 156;
 
             // 4. Action Buttons Row
             _btnRun = new Button
@@ -246,7 +295,7 @@ namespace DailyCheckIn
                 Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold)
             };
             _btnRun.FlatAppearance.BorderSize = 0;
-            _btnRun.Click += (s, e) => StartRunAsync(forceManual: true);
+            _btnRun.Click += (s, e) => StartRunAsync(forceManual: true, triggerReason: "手动测试");
 
             _btnStop = new Button
             {
@@ -272,8 +321,9 @@ namespace DailyCheckIn
             {
                 _state = new CheckInState();
                 StorageManager.SaveState(_state);
+                ResetDailyAutoRetryState();
                 RefreshStatusLabel();
-                AppendLogSafe("已重置今日签到记录，下次开机会重新执行签到。");
+                AppendLogSafe("已重置今日签到记录，下次触发时会重新执行签到。");
             };
 
             this.Controls.AddRange(new Control[] { _btnRun, _btnStop, btnReset });
@@ -299,7 +349,7 @@ namespace DailyCheckIn
         {
             var menu = new ContextMenuStrip();
             menu.Items.Add("打开主界面", null, (s, e) => ShowMainWindow());
-            menu.Items.Add("立即执行签到", null, (s, e) => StartRunAsync(forceManual: true));
+            menu.Items.Add("立即执行签到", null, (s, e) => StartRunAsync(forceManual: true, triggerReason: "托盘手动触发"));
             menu.Items.Add("打开日志文件夹", null, (s, e) =>
             {
                 try { Process.Start("explorer.exe", StorageManager.LogDir); } catch { }
@@ -315,11 +365,167 @@ namespace DailyCheckIn
             _trayIcon = new NotifyIcon
             {
                 Icon = CreateAppIcon(),
-                Text = "豆包每日自动签到助手",
+                Text = "豆包每日自动签到助手 v" + StorageManager.AppVersion,
                 ContextMenuStrip = menu,
                 Visible = true
             };
             _trayIcon.DoubleClick += (s, e) => ShowMainWindow();
+        }
+
+        private void InitializeBackgroundWatchers()
+        {
+            // 1. Cross-day periodic check timer (every 2 minutes)
+            _watchTimer = new System.Windows.Forms.Timer();
+            _watchTimer.Interval = 2 * 60 * 1000;
+            _watchTimer.Tick += WatchTimer_Tick;
+            _watchTimer.Start();
+
+            // 2. Listen for Windows unlock & sleep/hibernate resume events
+            try
+            {
+                SystemEvents.SessionSwitch += SystemEvents_SessionSwitch;
+                SystemEvents.PowerModeChanged += SystemEvents_PowerModeChanged;
+            }
+            catch { }
+        }
+
+        private void UnhookBackgroundWatchers()
+        {
+            try
+            {
+                if (_watchTimer != null)
+                {
+                    _watchTimer.Stop();
+                    _watchTimer.Dispose();
+                    _watchTimer = null;
+                }
+            }
+            catch { }
+
+            try
+            {
+                SystemEvents.SessionSwitch -= SystemEvents_SessionSwitch;
+                SystemEvents.PowerModeChanged -= SystemEvents_PowerModeChanged;
+            }
+            catch { }
+        }
+
+        private void SystemEvents_SessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionUnlock || e.Reason == SessionSwitchReason.SessionLogon)
+            {
+                HandleWakeOrUnlockEvent("检测到系统解锁");
+            }
+        }
+
+        private void SystemEvents_PowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Resume)
+            {
+                HandleWakeOrUnlockEvent("检测到电脑从睡眠/休眠唤醒");
+            }
+        }
+
+        private void HandleWakeOrUnlockEvent(string reason)
+        {
+            if (!_config.EnableBackgroundWatch) return;
+
+            string today = StorageManager.TodayString();
+            if (_lastObservedDate != today)
+            {
+                _lastObservedDate = today;
+                ResetDailyAutoRetryState();
+                RefreshStatusLabel();
+            }
+
+            // Avoid triggering in the middle of the night (00:00 - 05:59) if someone briefly wakes PC
+            if (DateTime.Now.Hour < 6)
+            {
+                return;
+            }
+
+            if (!CanAutoTriggerNow(today)) return;
+
+            lock (_triggerLock)
+            {
+                if (_unlockTriggerPending || _isRunning) return;
+                _unlockTriggerPending = true;
+            }
+
+            Task.Run(() =>
+            {
+                try
+                {
+                    AppendLogSafe(reason + "，且今日尚未签到，等待 15 秒系统与网络稳定后自动签到...");
+                    var sw = Stopwatch.StartNew();
+                    while ((!NativeWin32.IsDesktopUnlocked() || !NativeWin32.IsNetworkConnected()) && sw.Elapsed.TotalSeconds < 120)
+                    {
+                        Thread.Sleep(2000);
+                    }
+                    Thread.Sleep(15000);
+
+                    string curToday = StorageManager.TodayString();
+                    if (_config.EnableBackgroundWatch && CanAutoTriggerNow(curToday) && NativeWin32.IsDesktopUnlocked())
+                    {
+                        StartRunAsync(forceManual: false, triggerReason: reason);
+                    }
+                }
+                finally
+                {
+                    lock (_triggerLock)
+                    {
+                        _unlockTriggerPending = false;
+                    }
+                }
+            });
+        }
+
+        private void WatchTimer_Tick(object sender, EventArgs e)
+        {
+            string today = StorageManager.TodayString();
+            if (_lastObservedDate != today)
+            {
+                _lastObservedDate = today;
+                ResetDailyAutoRetryState();
+                RefreshStatusLabel();
+                AppendLogSafe("已跨入新的一天 (" + today + ")，等待解锁或到达定时时间后自动签到。");
+            }
+
+            if (!_config.EnableBackgroundWatch) return;
+            if (!CanAutoTriggerNow(today)) return;
+
+            // Check whether current time has reached the configured daily check-in time
+            DateTime now = DateTime.Now;
+            DateTime targetToday = DateTime.Today.AddHours(_config.DailyCheckHour).AddMinutes(_config.DailyCheckMinute);
+            if (now < targetToday) return;
+
+            // Only trigger when desktop is unlocked and network is connected
+            if (!NativeWin32.IsDesktopUnlocked() || !NativeWin32.IsNetworkConnected()) return;
+
+            StartRunAsync(forceManual: false, triggerReason: string.Format("跨天定时巡检({0:D2}:{1:D2})", _config.DailyCheckHour, _config.DailyCheckMinute));
+        }
+
+        private bool CanAutoTriggerNow(string today)
+        {
+            if (_isRunning) return false;
+            if (_config.OnlyOncePerDay && _state.LastDate == today) return false;
+
+            if (_autoRetryDate != today)
+            {
+                ResetDailyAutoRetryState();
+            }
+
+            if (_autoFailCountToday >= MaxAutoAttemptsPerDay) return false;
+            if (DateTime.UtcNow < _nextAutoRetryAfterUtc) return false;
+
+            return true;
+        }
+
+        private void ResetDailyAutoRetryState()
+        {
+            _autoRetryDate = StorageManager.TodayString();
+            _autoFailCountToday = 0;
+            _nextAutoRetryAfterUtc = DateTime.MinValue;
         }
 
         private static Icon CreateAppIcon()
@@ -342,7 +548,13 @@ namespace DailyCheckIn
 
         private void MainForm_Load(object sender, EventArgs e)
         {
-            AppendLogSafe("豆包签到助手已启动。OCR 引擎状态：" + (RecognitionEngine.IsOcrAvailable() ? "Windows 原生中文 OCR 已就绪" : "不可用"));
+            AppendLogSafe(string.Format("豆包签到助手 v{0} 已启动。OCR 状态：{1} | 跨天守护：{2}（每日 {3:D2}:{4:D2} 及解锁自动检查）",
+                StorageManager.AppVersion,
+                RecognitionEngine.IsOcrAvailable() ? "Windows 原生中文 OCR 已就绪" : "不可用",
+                _config.EnableBackgroundWatch ? "已开启" : "已关闭",
+                _config.DailyCheckHour,
+                _config.DailyCheckMinute));
+
             if (_isAutoStartLaunch)
             {
                 this.WindowState = FormWindowState.Minimized;
@@ -358,15 +570,17 @@ namespace DailyCheckIn
             {
                 e.Cancel = true;
                 this.Hide();
-                _trayIcon.ShowBalloonTip(2000, "豆包每日自动签到助手", "已隐藏到右下角托盘，明天开机仍会自动签到。", ToolTipIcon.Info);
+                _trayIcon.ShowBalloonTip(2500, "豆包每日自动签到助手", "已隐藏到右下角托盘。无论明天是否关机，解锁或到点后都会自动签到。", ToolTipIcon.Info);
                 return;
             }
+            UnhookBackgroundWatchers();
             if (_cts != null) _cts.Cancel();
             if (_trayIcon != null) _trayIcon.Visible = false;
         }
 
         public void ShowMainWindow()
         {
+            RefreshStatusLabel();
             this.ShowInTaskbar = true;
             this.Show();
             if (this.WindowState == FormWindowState.Minimized)
@@ -396,6 +610,9 @@ namespace DailyCheckIn
             _config.PostAction = _cmbPostAction.SelectedIndex;
             _config.OnlyOncePerDay = _chkOncePerDay.Checked;
             _config.MinimizeToTray = _chkMinToTray.Checked;
+            _config.EnableBackgroundWatch = _chkBackgroundWatch.Checked;
+            _config.DailyCheckHour = _dtpDailyTime.Value.Hour;
+            _config.DailyCheckMinute = _dtpDailyTime.Value.Minute;
             StorageManager.SaveConfig(_config);
             SyncAutoStartRegistry();
         }
@@ -409,10 +626,13 @@ namespace DailyCheckIn
             }
             string today = StorageManager.TodayString();
             bool done = _state.LastDate == today;
+            string pendingHint = (_autoRetryDate == today && _autoFailCountToday > 0 && !string.IsNullOrWhiteSpace(_state.LastMessage))
+                ? _state.LastMessage
+                : "等待开机/解锁/定时触发或点击测试";
 
             _lblStatus.Text = done
                 ? "✅ 今日已完成签到（" + _state.LastMessage + "）"
-                : "⏳ 今日待签到（" + _state.LastMessage + "）";
+                : "⏳ 今日待签到（" + pendingHint + "）";
             _lblStatus.ForeColor = done ? Color.FromArgb(22, 163, 74) : Color.FromArgb(180, 83, 9);
         }
 
@@ -461,21 +681,21 @@ namespace DailyCheckIn
                 AppendLogSafe(string.Format("系统已就绪，将在 {0} 秒后自动签到豆包...", delay));
                 Thread.Sleep(delay * 1000);
 
-                StartRunAsync(forceManual: false);
+                StartRunAsync(forceManual: false, triggerReason: "开机自启");
             });
         }
 
-        private void StartRunAsync(bool forceManual)
+        private void StartRunAsync(bool forceManual, string triggerReason)
         {
-            if (_isRunning)
+            if (this.InvokeRequired)
             {
-                AppendLogSafe("当前已有签到任务正在运行中...");
+                this.BeginInvoke(new Action(() => StartRunAsync(forceManual, triggerReason)));
                 return;
             }
 
-            if (this.InvokeRequired)
+            if (_isRunning)
             {
-                this.BeginInvoke(new Action(() => StartRunAsync(forceManual)));
+                AppendLogSafe("当前已有签到任务正在运行中...");
                 return;
             }
 
@@ -483,12 +703,34 @@ namespace DailyCheckIn
             SetButtonsRunning(true);
             _cts = new CancellationTokenSource();
             var token = _cts.Token;
+            AppendLogSafe("触发来源：" + triggerReason);
 
             Task.Run(() =>
             {
                 try
                 {
                     var res = _runner.RunDoubao(_config, _state, forceManual, token);
+                    if (!forceManual && res != null && !res.CountsAsDoneToday && res.Status != CheckResultStatus.Skipped)
+                    {
+                        string today = StorageManager.TodayString();
+                        if (_autoRetryDate != today) ResetDailyAutoRetryState();
+                        _autoFailCountToday++;
+                        _nextAutoRetryAfterUtc = DateTime.UtcNow.AddMinutes(AutoFailureCooldownMinutes);
+                        if (_autoFailCountToday >= MaxAutoAttemptsPerDay)
+                        {
+                            AppendLogSafe("今日自动尝试已达上限 (" + MaxAutoAttemptsPerDay + " 次)，今日不再自动弹窗打扰，可手动点击「立即签到测试」重试。");
+                        }
+                        else
+                        {
+                            AppendLogSafe(string.Format("本次未完成签到，为避免打扰，将在 {0} 分钟后再尝试（今日第 {1}/{2} 次）。",
+                                AutoFailureCooldownMinutes, _autoFailCountToday, MaxAutoAttemptsPerDay));
+                        }
+                    }
+                    else if (res != null && res.CountsAsDoneToday)
+                    {
+                        ResetDailyAutoRetryState();
+                    }
+
                     RefreshStatusLabel();
                     ShowSummaryBalloon(res);
                 }
