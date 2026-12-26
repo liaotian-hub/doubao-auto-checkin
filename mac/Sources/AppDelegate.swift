@@ -514,6 +514,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         saveUiToConfig()
         refreshPermissionLabels()
+        runner.setCancelled(false)
         isRunning = true
         btnRun.isEnabled = false
         btnStop.isEnabled = true
@@ -647,7 +648,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func onStop() {
-        runner.requestCancel()
+        runner.setCancelled(true)
         appendLog("已请求停止当前签到任务...")
     }
 

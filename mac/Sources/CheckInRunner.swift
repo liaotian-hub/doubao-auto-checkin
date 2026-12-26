@@ -3,10 +3,18 @@ import AppKit
 
 final class CheckInRunner {
     var onLog: ((String) -> Void)?
-    private var cancelRequested = false
+    private let lock = NSLock()
+    private var cancelled = false
+    private var cancelRequested: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
 
-    func requestCancel() {
-        cancelRequested = true
+    func setCancelled(_ value: Bool) {
+        lock.lock()
+        cancelled = value
+        lock.unlock()
     }
 
     private func log(_ msg: String) {
@@ -15,7 +23,6 @@ final class CheckInRunner {
     }
 
     func runDoubao(config: AppConfig, state: inout CheckInState, forceManual: Bool) -> CheckResult {
-        cancelRequested = false
         let today = StorageManager.todayString()
 
         if !forceManual && config.onlyOncePerDay && state.lastDate == today {
@@ -77,7 +84,7 @@ final class CheckInRunner {
             sleepCancellable(0.7)
         }
 
-        guard let app = runningApp, var win = targetWin else {
+        guard let app = runningApp, let win = targetWin else {
             let msg = "等待豆包主窗口超时（请确认豆包能正常打开）"
             log("❌ \(msg)")
             saveOutcome(&state, today: today, status: .failed, message: msg)
@@ -92,7 +99,6 @@ final class CheckInRunner {
         let postAction = PostActionMode(rawValue: config.postAction) ?? .hideApp
         let scanStart = Date()
         var scanCount = 0
-        var clickAttempts = 0
 
         while Date().timeIntervalSince(scanStart) < Double(config.waitSeconds) {
             if cancelRequested {
@@ -100,12 +106,13 @@ final class CheckInRunner {
             }
 
             scanCount += 1
-            MacAutomation.bringToFront(app: app)
-            if let freshWin = MacAutomation.findMainWindow(for: app.processIdentifier) {
-                win = freshWin
+            guard MacAutomation.targetUnchanged(win) else {
+                return pending(&state, today, "窗口已变化、失焦或锁屏，暂停操作")
             }
-
             let det = RecognitionEngine.detectDoubao(window: win)
+            guard !cancelRequested, MacAutomation.targetUnchanged(win) else {
+                return pending(&state, today, "已取消或窗口变化，本次暂停")
+            }
 
             if det.outcome == .alreadySignedIn {
                 log("✅ \(det.detail)")
@@ -115,36 +122,28 @@ final class CheckInRunner {
             }
 
             if det.outcome == .foundButton {
-                clickAttempts += 1
-                log(String(format: "🎯 命中目标（%@）：%@，坐标 (%.0f, %.0f)",
-                           det.source, det.detail, det.screenPoint.x, det.screenPoint.y))
-
-                MacAutomation.waitForMouseIdle(maxWaitSeconds: 3.5)
-                MacAutomation.bringToFront(app: app)
-                Thread.sleep(forTimeInterval: 0.18)
-                MacAutomation.clickAt(det.screenPoint, restoreCursor: true)
-                log("🖱️ 已点击「立即签到」，等待状态更新核验...")
-
-                sleepCancellable(2.6)
-
-                if let freshWin = MacAutomation.findMainWindow(for: app.processIdentifier) {
-                    win = freshWin
+                guard let idle = MacAutomation.waitForMouseIdle(cancelled: { self.cancelRequested }),
+                      MacAutomation.targetUnchanged(win) else {
+                    return pending(&state, today, "操作已取消、鼠标忙或窗口变化，未点击")
                 }
-                let verify = RecognitionEngine.detectDoubao(window: win)
-                if verify.outcome == .alreadySignedIn || verify.outcome == .notFound {
-                    log("✅ 豆包签到成功！（\(verify.detail)）")
-                    finishWindow(app: app, mode: postAction)
+                let fresh = RecognitionEngine.detectDoubao(window: win)
+                guard fresh.outcome == .foundButton,
+                      MacAutomation.tryClick(fresh.screenPoint, in: win, idle: idle,
+                                             cancelled: { self.cancelRequested }) else {
+                    return pending(&state, today, "未能确认按钮或操作被中断，请手动检查")
+                }
+                log("已点击，等待明确的已签到提示…")
+                for attempt in 0..<3 {
+                    sleepCancellable(attempt == 0 ? 1.6 : 0.9)
+                    guard !cancelRequested, MacAutomation.targetUnchanged(win) else { break }
+                    let verify = RecognitionEngine.detectDoubao(window: win)
+                    guard verify.outcome == .alreadySignedIn else { continue }
+                    guard !cancelRequested, MacAutomation.targetUnchanged(win) else { break }
                     saveOutcome(&state, today: today, status: .success, message: "签到成功")
+                    finishWindow(app: app, mode: postAction)
                     return CheckResult(status: .success, message: "签到成功")
                 }
-
-                if clickAttempts >= 2 {
-                    log("⚠️ 已点击 2 次，停止重试。")
-                    finishWindow(app: app, mode: postAction)
-                    saveOutcome(&state, today: today, status: .success, message: "已点击（请抽空确认）")
-                    return CheckResult(status: .success, message: "已点击（请抽空确认）")
-                }
-                log("按钮仍在，准备 1 秒后补点一次...")
+                return pending(&state, today, "已点击，待确认。请在豆包内查看签到状态")
             } else if scanCount == 1 || scanCount % 4 == 0 {
                 log("… 第 \(scanCount) 次扫描：\(det.detail)（继续等待卡片加载）")
             }
@@ -154,9 +153,14 @@ final class CheckInRunner {
 
         let timeoutMsg = "等待超时未见签到卡片（可能今日已签、未登录或未授屏幕录制权限）"
         log("ℹ️ \(timeoutMsg)")
-        finishWindow(app: app, mode: postAction)
         saveOutcome(&state, today: today, status: .notFoundOrMaybeDone, message: timeoutMsg)
         return CheckResult(status: .notFoundOrMaybeDone, message: timeoutMsg)
+    }
+
+    private func pending(_ state: inout CheckInState, _ today: String, _ message: String) -> CheckResult {
+        log(message)
+        saveOutcome(&state, today: today, status: .notFoundOrMaybeDone, message: message)
+        return CheckResult(status: .notFoundOrMaybeDone, message: message)
     }
 
     private func finishWindow(app: NSRunningApplication, mode: PostActionMode) {

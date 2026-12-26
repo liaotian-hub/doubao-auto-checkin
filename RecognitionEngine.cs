@@ -484,7 +484,9 @@ namespace DailyCheckIn
         private static bool IsDoubaoAlreadySignedText(string text)
         {
             if (string.IsNullOrEmpty(text)) return false;
-            return text.Contains("已签到") || text.Contains("今日已签") || text.Contains("明日再来");
+            string status = text.Trim('!', '！', '.', '。');
+            return status == "已签到" || status == "今日已签" || status == "今日已签到"
+                || status == "今天已签到" || status == "签到成功" || status == "已签到，明日再来";
         }
 
         private static bool IsDoubaoCardText(string text)

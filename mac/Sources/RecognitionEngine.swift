@@ -220,7 +220,7 @@ enum RecognitionEngine {
     }
 
     private static func isDoubaoAlreadySignedText(_ text: String) -> Bool {
-        return text.contains("已签到") || text.contains("今日已签") || text.contains("明日再来")
+        return ["已签到", "今日已签", "今日已签到", "今天已签到", "签到成功", "已签到，明日再来"].contains(text.trimmingCharacters(in: CharacterSet.punctuationCharacters))
     }
 
     private static func isDoubaoCardText(_ text: String) -> Bool {

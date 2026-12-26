@@ -109,7 +109,6 @@ namespace DailyCheckIn
             var postAction = (PostActionMode)config.PostAction;
             var scanSw = Stopwatch.StartNew();
             int scanCount = 0;
-            int clickAttempts = 0;
 
             while (scanSw.Elapsed.TotalSeconds < config.WaitSeconds)
             {
@@ -117,7 +116,6 @@ namespace DailyCheckIn
                     return new CheckResult { Status = CheckResultStatus.Failed, Message = "已取消" };
 
                 scanCount++;
-                NativeWin32.BringToFront(hWnd);
                 NativeWin32.RECT winRect;
                 if (!NativeWin32.GetWindowBounds(hWnd, out winRect) || winRect.Width < 200 || winRect.Height < 200)
                 {
@@ -125,7 +123,11 @@ namespace DailyCheckIn
                     continue;
                 }
 
+                if (!NativeWin32.TargetUnchanged(hWnd, winRect))
+                    return Pending(state, today, "豆包窗口已失焦或锁屏，本次暂停");
                 DetectionResult det = RecognitionEngine.DetectDoubao(hWnd, winRect);
+                if (token.IsCancellationRequested || !NativeWin32.TargetUnchanged(hWnd, winRect))
+                    return Pending(state, today, "已取消或窗口变化，本次暂停");
 
                 if (det.Outcome == DetectionOutcome.AlreadySignedIn)
                 {
@@ -137,36 +139,30 @@ namespace DailyCheckIn
 
                 if (det.Outcome == DetectionOutcome.FoundButton)
                 {
-                    clickAttempts++;
-                    Log(string.Format("🎯 命中目标（{0}）：{1}，坐标 ({2}, {3})",
-                        det.Source, det.Detail, det.ScreenClickPoint.X, det.ScreenClickPoint.Y));
+                    NativeWin32.POINT idle;
+                    if (!NativeWin32.WaitForMouseIdle(3500, token, out idle)
+                        || !NativeWin32.TargetUnchanged(hWnd, winRect))
+                        return Pending(state, today, "操作已取消、鼠标忙或窗口变化，未点击");
 
-                    NativeWin32.WaitForMouseIdle(3500);
-                    NativeWin32.BringToFront(hWnd);
-                    Thread.Sleep(180);
-                    NativeWin32.ClickAt(det.ScreenClickPoint.X, det.ScreenClickPoint.Y, restoreCursor: true);
-                    Log("🖱️ 已点击「立即签到」，等待状态更新核验...");
+                    // Re-detect after waiting. Never reuse coordinates from the earlier capture.
+                    var fresh = RecognitionEngine.DetectDoubao(hWnd, winRect);
+                    if (fresh.Outcome != DetectionOutcome.FoundButton ||
+                        !NativeWin32.TryClick(hWnd, winRect, fresh.ScreenClickPoint, idle, token))
+                        return Pending(state, today, "未能确认按钮或操作被中断，请手动检查");
 
-                    SleepCancellable(2600, token);
-
-                    NativeWin32.GetWindowBounds(hWnd, out winRect);
-                    DetectionResult verify = RecognitionEngine.DetectDoubao(hWnd, winRect);
-                    if (verify.Outcome == DetectionOutcome.AlreadySignedIn || verify.Outcome == DetectionOutcome.NotFound)
+                    Log("已点击，等待明确的已签到提示…");
+                    for (int attempt = 0; attempt < 3; attempt++)
                     {
-                        Log("✅ 豆包签到成功！（" + verify.Detail + "）");
-                        FinishWindow(hWnd, postAction);
+                        SleepCancellable(attempt == 0 ? 1600 : 900, token);
+                        if (token.IsCancellationRequested || !NativeWin32.TargetUnchanged(hWnd, winRect)) break;
+                        var verify = RecognitionEngine.DetectDoubao(hWnd, winRect);
+                        if (verify.Outcome != DetectionOutcome.AlreadySignedIn) continue;
+                        if (token.IsCancellationRequested || !NativeWin32.TargetUnchanged(hWnd, winRect)) break;
                         SaveOutcome(state, today, CheckResultStatus.Success, "签到成功");
+                        FinishWindow(hWnd, postAction);
                         return new CheckResult { Status = CheckResultStatus.Success, Message = "签到成功" };
                     }
-
-                    if (clickAttempts >= 2)
-                    {
-                        Log("⚠️ 已点击 2 次，停止重试。");
-                        FinishWindow(hWnd, postAction);
-                        SaveOutcome(state, today, CheckResultStatus.Success, "已点击（请抽空确认）");
-                        return new CheckResult { Status = CheckResultStatus.Success, Message = "已点击（请抽空确认）" };
-                    }
-                    Log("按钮仍在，准备 1 秒后补点一次...");
+                    return Pending(state, today, "已点击，待确认。请在豆包内查看签到状态");
                 }
                 else
                 {
@@ -181,9 +177,15 @@ namespace DailyCheckIn
 
             string timeoutMsg = "等待超时未见签到卡片（可能今日已签或尚未登录）";
             Log("ℹ️ " + timeoutMsg);
-            FinishWindow(hWnd, postAction);
             SaveOutcome(state, today, CheckResultStatus.NotFoundOrMaybeDone, timeoutMsg);
             return new CheckResult { Status = CheckResultStatus.NotFoundOrMaybeDone, Message = timeoutMsg };
+        }
+
+        private CheckResult Pending(CheckInState state, string today, string message)
+        {
+            Log(message);
+            SaveOutcome(state, today, CheckResultStatus.NotFoundOrMaybeDone, message);
+            return new CheckResult { Status = CheckResultStatus.NotFoundOrMaybeDone, Message = message };
         }
 
         private static void SaveOutcome(CheckInState state, string today, CheckResultStatus status, string message)

@@ -152,45 +152,66 @@ enum MacAutomation {
         return CGWindowListCreateImage(rect, .optionOnScreenOnly, kCGNullWindowID, [.bestResolution])
     }
 
-    static func waitForMouseIdle(maxWaitSeconds: Double = 3.5) {
-        let start = Date()
-        var prev = CGEvent(source: nil)?.location ?? .zero
-        var stableMs = 0
-        while Date().timeIntervalSince(start) < maxWaitSeconds {
-            Thread.sleep(forTimeInterval: 0.2)
-            let cur = CGEvent(source: nil)?.location ?? prev
-            let dist = abs(cur.x - prev.x) + abs(cur.y - prev.y)
-            if dist <= 6 {
-                stableMs += 200
-                if stableMs >= 600 { return }
-            } else {
-                stableMs = 0
-            }
-            prev = cur
-        }
+    static func targetUnchanged(_ win: TargetWindowInfo) -> Bool {
+        guard !isScreenLocked(),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == win.ownerPID,
+              let now = findMainWindow(for: win.ownerPID) else { return false }
+        return now.windowID == win.windowID && now.bounds == win.bounds
     }
 
-    static func clickAt(_ point: CGPoint, restoreCursor: Bool = true) {
-        let original = CGEvent(source: nil)?.location
+    static func waitForMouseIdle(cancelled: () -> Bool) -> CGPoint? {
+        let start = ProcessInfo.processInfo.systemUptime
+        var stable = start
+        guard var previous = CGEvent(source: nil)?.location else { return nil }
+        while ProcessInfo.processInfo.systemUptime - start < 3.5 {
+            Thread.sleep(forTimeInterval: 0.1)
+            guard !cancelled(), let current = CGEvent(source: nil)?.location else { return nil }
+            if current != previous {
+                previous = current
+                stable = ProcessInfo.processInfo.systemUptime
+            }
+            if ProcessInfo.processInfo.systemUptime - stable >= 0.6 { return current }
+        }
+        return nil
+    }
 
-        guard let src = CGEventSource(stateID: .hidSystemState) else { return }
+    private static func targetAtPoint(_ win: TargetWindowInfo, _ point: CGPoint) -> Bool {
+        guard win.bounds.contains(point),
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                      kCGNullWindowID) as? [[String: Any]] else { return false }
+        for item in list {
+            guard let box = item[kCGWindowBounds as String] as? [String: Any],
+                  let bounds = CGRect(dictionaryRepresentation: box as CFDictionary),
+                  bounds.contains(point), (item[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { continue }
+            return (item[kCGWindowNumber as String] as? CGWindowID) == win.windowID
+        }
+        return false
+    }
 
-        if let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
-            move.post(tap: .cghidEventTap)
+    static func tryClick(_ point: CGPoint, in win: TargetWindowInfo, idle: CGPoint,
+                         cancelled: () -> Bool) -> Bool {
+        guard targetUnchanged(win), targetAtPoint(win, point), !cancelled(),
+              CGEvent(source: nil)?.location == idle,
+              let src = CGEventSource(stateID: .hidSystemState),
+              let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
+              let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+              let up = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
+        else { return false }
+        move.post(tap: .cghidEventTap)
+        defer {
+            if let cursor = CGEvent(source: nil)?.location,
+               abs(cursor.x - point.x) <= 1, abs(cursor.y - point.y) <= 1 {
+                CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: idle,
+                        mouseButton: .left)?.post(tap: .cghidEventTap)
+            }
         }
         Thread.sleep(forTimeInterval: 0.14)
-
-        if let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
-           let up = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) {
-            down.post(tap: .cghidEventTap)
-            Thread.sleep(forTimeInterval: 0.06)
-            up.post(tap: .cghidEventTap)
-        }
-        Thread.sleep(forTimeInterval: 0.12)
-
-        if restoreCursor, let orig = original,
-           let restore = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: orig, mouseButton: .left) {
-            restore.post(tap: .cghidEventTap)
-        }
+        guard targetUnchanged(win), targetAtPoint(win, point), !cancelled(),
+              let cursor = CGEvent(source: nil)?.location,
+              abs(cursor.x - point.x) <= 1, abs(cursor.y - point.y) <= 1 else { return false }
+        down.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.06)
+        up.post(tap: .cghidEventTap)
+        return true
     }
 }

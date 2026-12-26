@@ -330,51 +330,62 @@ namespace DailyCheckIn
             return bmp;
         }
 
-        public static void WaitForMouseIdle(int maxWaitMs)
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(POINT point);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+
+        public static bool TargetUnchanged(IntPtr hWnd, RECT expected)
         {
-            var sw = Stopwatch.StartNew();
-            POINT prev;
-            GetCursorPos(out prev);
-            int stableMs = 0;
-            while (sw.ElapsedMilliseconds < maxWaitMs)
-            {
-                Thread.Sleep(200);
-                POINT cur;
-                GetCursorPos(out cur);
-                int dist = Math.Abs(cur.X - prev.X) + Math.Abs(cur.Y - prev.Y);
-                if (dist <= 6)
-                {
-                    stableMs += 200;
-                    if (stableMs >= 600) return;
-                }
-                else
-                {
-                    stableMs = 0;
-                }
-                prev = cur;
-            }
+            RECT current;
+            return GetForegroundWindow() == hWnd && IsDesktopUnlocked() && !IsIconic(hWnd)
+                && GetWindowBounds(hWnd, out current) && current.Equals(expected);
         }
 
-        public static void ClickAt(int screenX, int screenY, bool restoreCursor)
+        public static bool WaitForMouseIdle(int maxWaitMs, CancellationToken token, out POINT idle)
         {
-            POINT original;
-            GetCursorPos(out original);
-
-            SetCursorPos(screenX, screenY);
-            Thread.Sleep(140);
-
-            var inputs = new INPUT[2];
-            inputs[0].type = INPUT_MOUSE;
-            inputs[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-            inputs[1].type = INPUT_MOUSE;
-            inputs[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
-
-            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
-            Thread.Sleep(120);
-
-            if (restoreCursor)
+            if (!GetCursorPos(out idle)) return false;
+            var total = Stopwatch.StartNew();
+            var stable = Stopwatch.StartNew();
+            while (total.ElapsedMilliseconds < maxWaitMs)
             {
-                SetCursorPos(original.X, original.Y);
+                POINT cur;
+                if (token.WaitHandle.WaitOne(100) || !GetCursorPos(out cur)) return false;
+                if (!cur.Equals(idle)) { idle = cur; stable.Restart(); }
+                if (stable.ElapsedMilliseconds >= 600) return true;
+            }
+            return false;
+        }
+
+        private static bool IsPointerAt(POINT point)
+        {
+            POINT current;
+            return GetCursorPos(out current) && point.Equals(current);
+        }
+
+        public static bool TryClick(IntPtr hWnd, RECT bounds, Point point, POINT idle, CancellationToken token)
+        {
+            POINT target = new POINT { X = point.X, Y = point.Y };
+            if (!TargetUnchanged(hWnd, bounds) || !IsPointerAt(idle) || token.IsCancellationRequested
+                || !SetCursorPos(point.X, point.Y)) return false;
+            try
+            {
+                if (token.WaitHandle.WaitOne(140) || !TargetUnchanged(hWnd, bounds)
+                    || !IsPointerAt(target) || GetAncestor(WindowFromPoint(target), 2) != hWnd
+                    || token.IsCancellationRequested) return false;
+
+                var inputs = new INPUT[2];
+                inputs[0].type = INPUT_MOUSE;
+                inputs[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+                inputs[1].type = INPUT_MOUSE;
+                inputs[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+                return SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT))) == 2;
+            }
+            finally
+            {
+                Thread.Sleep(120);
+                if (IsPointerAt(target)) SetCursorPos(idle.X, idle.Y);
             }
         }
     }
