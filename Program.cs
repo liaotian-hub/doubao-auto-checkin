@@ -28,13 +28,24 @@ namespace DailyCheckIn
                 return 0;
             }
 
+            if (args != null && args.Length >= 1 && string.Equals(args[0], "--test-update-check", StringComparison.OrdinalIgnoreCase))
+            {
+                var res = AutoUpdater.CheckForUpdate(StorageManager.AppVersion);
+                Console.WriteLine(string.Format("SUCCESS={0} CURRENT={1} LATEST={2} HAS_UPDATE={3} ASSET={4} URL={5} ERR={6}",
+                    res.Success, StorageManager.AppVersion, res.LatestVersion, res.HasUpdate, res.AssetName, res.DownloadUrl, res.ErrorMessage));
+                return res.Success ? 0 : 1;
+            }
+
             bool isAutoStart = false;
+            bool isJustUpdated = false;
             if (args != null)
             {
                 foreach (var a in args)
                 {
                     if (string.Equals(a, "--autostart", StringComparison.OrdinalIgnoreCase))
                         isAutoStart = true;
+                    if (string.Equals(a, "--updated", StringComparison.OrdinalIgnoreCase))
+                        isJustUpdated = true;
                 }
             }
 
@@ -56,7 +67,7 @@ namespace DailyCheckIn
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new MainForm(isAutoStart));
+                Application.Run(new MainForm(isAutoStart, isJustUpdated));
             }
             return 0;
         }

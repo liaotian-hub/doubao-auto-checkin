@@ -9,7 +9,7 @@ on:
       version:
         description: 'Version number without v prefix (e.g. 1.2.0)'
         required: false
-        default: '1.2.0'
+        default: '1.3.0'
 
 permissions:
   contents: write
@@ -84,12 +84,12 @@ jobs:
           cat <<EOF | sed 's/^          //' > release_notes.md
           ## 豆包每日自动签到助手 ${TAG}（Windows + macOS 双平台版）
 
-          ### 本次重磅更新
-          - **新增 macOS 原生菜单栏版**：使用纯原生 Swift 开发，编译为 **Universal 通用二进制**，同时原生支持 **Apple Silicon MacBook Air / Pro（M1 / M2 / M3 / M4）与 Intel Mac**！
-          - **macOS 同样支持不关机全场景自动签到**：开机自启（LaunchAgent）、合盖/休眠唤醒与解锁屏幕自动签到、跨天定时巡检（默认 09:00）、失败 30 分钟冷却防刷屏。
-          - **macOS 双引擎识别**：优先苹果原生辅助功能控件树（AXUIElement），兜底苹果内置 **Vision 本地中文 OCR**，零依赖、不联网。
-          - **内置权限一键引导**：Mac 版主界面顶部自带「辅助功能」与「屏幕录制」状态检测及一键跳转系统设置按钮。
-          - **Windows 版同步更新至 ${TAG}**：延续 52 KB 单文件绿色版，保留开机 + 不关机跨天/解锁自动签到与自动最小化。
+          ### 本次核心更新
+          - **新增自动检查与自动覆盖升级（Windows + macOS 双平台）**：
+            - 软件启动及每日跨天自动检查 GitHub 最新版本；
+            - 发现新版本后自动下载、完整性校验（校验文件头与大小，备份旧版失败自动回滚），自动覆盖旧版本并无缝重启；
+            - 主界面及托盘 / 顶部菜单栏新增「检查更新」按钮与「自动检查更新」开关。
+          - **完整保留双平台全场景能力**：开机自启、不关机/合盖休眠/解锁自动签到、跨天定时巡检（默认 09:00）、UIA/AX + 原生中文 OCR 双引擎精准识别与签完自动最小化/隐藏。
 
           ### 下载选择指南
           - **Windows 电脑（Win10 / Win11 64位）**：下载 \`DoubaoAutoCheckIn-v${VER}-win-x64.zip\`（推荐，含说明）或单文件 \`DoubaoAutoCheckIn-v${VER}-win-x64.exe\`。

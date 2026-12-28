@@ -8,6 +8,7 @@ if cliArgs.contains("--test-version") {
 }
 
 let isAutoStart = cliArgs.contains("--autostart")
+let isJustUpdated = cliArgs.contains("--updated")
 
 // Single-instance check via Bundle ID
 if let myBid = Bundle.main.bundleIdentifier {
@@ -25,6 +26,6 @@ if let myBid = Bundle.main.bundleIdentifier {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let delegate = AppDelegate(isAutoStartLaunch: isAutoStart)
+let delegate = AppDelegate(isAutoStartLaunch: isAutoStart, isJustUpdated: isJustUpdated)
 app.delegate = delegate
 app.run()

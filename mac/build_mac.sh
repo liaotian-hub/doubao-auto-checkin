@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="${1:-1.2.0}"
+VERSION="${1:-1.3.0}"
 
 APP_NAME="豆包每日自动签到助手"
 EXEC_NAME="DoubaoAutoCheckIn"
@@ -21,6 +21,7 @@ SOURCES=(
   "$SCRIPT_DIR/Sources/MacAutomation.swift"
   "$SCRIPT_DIR/Sources/RecognitionEngine.swift"
   "$SCRIPT_DIR/Sources/CheckInRunner.swift"
+  "$SCRIPT_DIR/Sources/AutoUpdater.swift"
   "$SCRIPT_DIR/Sources/AppDelegate.swift"
   "$SCRIPT_DIR/Sources/main.swift"
 )

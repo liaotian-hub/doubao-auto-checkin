@@ -16,6 +16,23 @@ struct AppConfig: Codable {
     var dailyCheckHour: Int = 9
     var dailyCheckMinute: Int = 0
     var waitSeconds: Int = 18
+    var autoCheckUpdate: Bool = true
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        doubaoAppPath = try c.decodeIfPresent(String.self, forKey: .doubaoAppPath) ?? ""
+        autoStart = try c.decodeIfPresent(Bool.self, forKey: .autoStart) ?? true
+        startupDelaySeconds = try c.decodeIfPresent(Int.self, forKey: .startupDelaySeconds) ?? 25
+        postAction = try c.decodeIfPresent(Int.self, forKey: .postAction) ?? PostActionMode.hideApp.rawValue
+        onlyOncePerDay = try c.decodeIfPresent(Bool.self, forKey: .onlyOncePerDay) ?? true
+        enableBackgroundWatch = try c.decodeIfPresent(Bool.self, forKey: .enableBackgroundWatch) ?? true
+        dailyCheckHour = try c.decodeIfPresent(Int.self, forKey: .dailyCheckHour) ?? 9
+        dailyCheckMinute = try c.decodeIfPresent(Int.self, forKey: .dailyCheckMinute) ?? 0
+        waitSeconds = try c.decodeIfPresent(Int.self, forKey: .waitSeconds) ?? 18
+        autoCheckUpdate = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdate) ?? true
+    }
 }
 
 struct CheckInState: Codable {
@@ -41,7 +58,7 @@ struct CheckResult {
 }
 
 final class StorageManager {
-    static let appVersion = "1.2.0"
+    static let appVersion = "1.3.0"
 
     static var dataDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!

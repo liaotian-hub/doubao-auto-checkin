@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.2.0"
+    [string]$Version = "1.3.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -18,6 +18,7 @@ $sources = @(
     (Join-Path $projDir "NativeWin32.cs"),
     (Join-Path $projDir "RecognitionEngine.cs"),
     (Join-Path $projDir "CheckInRunner.cs"),
+    (Join-Path $projDir "AutoUpdater.cs"),
     (Join-Path $projDir "MainForm.cs"),
     (Join-Path $projDir "Program.cs")
 )

@@ -29,6 +29,9 @@ namespace DailyCheckIn
         [DataMember] public int DailyCheckHour { get; set; }
         [DataMember] public int DailyCheckMinute { get; set; }
 
+        // v1.3.0: Auto check & install updates from GitHub Releases
+        [DataMember] public bool AutoCheckUpdate { get; set; }
+
         public AppConfig()
         {
             DoubaoPath = "";
@@ -41,6 +44,7 @@ namespace DailyCheckIn
             EnableBackgroundWatch = true;
             DailyCheckHour = 9;
             DailyCheckMinute = 0;
+            AutoCheckUpdate = true;
         }
     }
 
@@ -83,7 +87,7 @@ namespace DailyCheckIn
 
     public static class StorageManager
     {
-        public const string AppVersion = "1.2.0";
+        public const string AppVersion = "1.3.0";
 
         public static string DataDir
         {
@@ -133,6 +137,10 @@ namespace DailyCheckIn
                             cfg.EnableBackgroundWatch = true;
                             cfg.DailyCheckHour = 9;
                             cfg.DailyCheckMinute = 0;
+                        }
+                        if (raw.IndexOf("AutoCheckUpdate", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            cfg.AutoCheckUpdate = true;
                         }
                         if (cfg.DailyCheckHour < 0 || cfg.DailyCheckHour > 23) cfg.DailyCheckHour = 9;
                         if (cfg.DailyCheckMinute < 0 || cfg.DailyCheckMinute > 59) cfg.DailyCheckMinute = 0;

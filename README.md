@@ -2,9 +2,7 @@
 
 适用于 Windows 和 macOS 的桌面辅助工具。使用系统辅助功能和本地 OCR 识别签到卡片，在当前桌面模拟操作。需要先登录豆包并保持桌面解锁。
 
-> **主分支更新**　旧版 v1.2.0 下载包不含本次修复。使用本页下方的源码编译步骤可测试新逻辑。识别结果取决于客户端的版本、界面和语言设置。
-
-## 主分支的签到判断
+## 签到判断与防误触机制
 
 - 只有明确识别到已签到或成功提示，才记录当天完成。按钮消失、截图失败、按钮仍在都不能证明成功。
 - 每轮最多点击一次，随后最多复核三次。若显示“已点击，待确认”，请查看豆包窗口核对，未确认时保留窗口。
@@ -13,7 +11,7 @@
 ## 功能特性
 
 - **双平台原生打造，零第三方依赖**：
-  - **Windows 版**：基于系统内置 `.NET Framework 4.8` 编译，单文件绿色版仅 ~52 KB，免装任何运行库；
+  - **Windows 版**：基于系统内置 `.NET Framework 4.8` 编译，单文件绿色版仅 ~67 KB，免装任何运行库；
   - **macOS 版**：基于纯原生 Swift（AppKit + Vision + LaunchAgent）打造，Universal 通用二进制同时原生支持 **Apple Silicon (M1/M2/M3/M4) 与 Intel Mac**。
 - **自动触发方式**：
   - **开机自动签到**：Windows 写入当前用户自启注册表、macOS 写入用户级 `LaunchAgent`，均免管理员权限；
@@ -23,7 +21,11 @@
 - **控件与 OCR 识别**：
   - 优先无障碍控件树（Windows UIA / macOS AXUIElement），兜底系统原生本地中文 OCR（Windows Native OCR / Apple Vision 框架），自动适配深浅色主题、Retina / DPI 缩放与不同分辨率；
   - 结合卡片上下文（`今日签到领200额度`）辅助定位按钮。
-- **贴心防打扰**：点击前检测鼠标空闲、点击后还原鼠标位置、二次核验签到状态，完成后自动最小化（Windows）或隐藏豆包到后台（macOS）并发送系统通知。
+- **自动检查与覆盖更新（v1.3.0 新增）**：
+  - 默认开启，启动后及每天自动向 GitHub Releases 检查最新版本（支持 API + 重定向双通道，不受共享 IP 限流影响）；
+  - 发现新版后自动下载、完整性校验（校验文件头与大小、保留 `.bak` 失败自动回滚）、无缝覆盖旧程序并自动重启；
+  - 主界面与托盘/菜单栏均提供一键「检查更新」入口。
+- **贴心防打扰**：点击前检测鼠标空闲、点击后还原鼠标位置、核验签到状态，确认成功后自动最小化（Windows）或隐藏豆包到后台（macOS）并发送系统通知。
 
 ---
 
@@ -32,12 +34,12 @@
 前往本仓库右侧 [**Releases**](https://github.com/liaotian-hub/doubao-auto-checkin/releases) 页面下载对应系统版本：
 
 ### Windows 用户（Win10 / Win11 64 位）
-1. 下载 `DoubaoAutoCheckIn-v1.2.0-win-x64.zip`（推荐，含使用说明）或单文件 `DoubaoAutoCheckIn-v1.2.0-win-x64.exe`。
+1. 下载 `DoubaoAutoCheckIn-v1.3.0-win-x64.zip`（推荐，含使用说明）或单文件 `DoubaoAutoCheckIn-v1.3.0-win-x64.exe`。
 2. 解压后放到固定目录（如 `D:\工具\` 或桌面），双击打开。
 3. 确认已自动识别本机豆包路径，点击 **「▶ 立即签到测试」** 即可验证；关闭窗口会自动隐藏到右下角托盘继续守护（请勿右键退出）。
 
 ### macOS 用户（MacBook Air / Pro，M1~M4 与 Intel 通用）
-1. 下载 `DoubaoAutoCheckIn-v1.2.0-macos-universal.zip`，解压后将 **「豆包每日自动签到助手.app」** 拖入 **「应用程序 (Applications)」** 文件夹。
+1. 下载 `DoubaoAutoCheckIn-v1.3.0-macos-universal.zip`，解压后将 **「豆包每日自动签到助手.app」** 拖入 **「应用程序 (Applications)」** 文件夹。
 2. 当前构建没有开发者公证。请核对来源，遇到系统安全提示时先停止，必要时从已审查的源码自行构建。
 3. **核对权限**：主界面顶部内置一键跳转按钮，开启 **「辅助功能」**（模拟点击）和 **「屏幕录制」**（使用本地 Vision OCR 时需要）权限后重启一次助手。
 4. 点击 **「▶ 立即签到测试」** 验证，之后关闭窗口即常驻顶部菜单栏守护。
@@ -45,6 +47,13 @@
 ---
 
 ## 更新日志
+
+### v1.3.0
+- **新增自动检查与覆盖更新功能（Windows + macOS 双平台）**：
+  - 启动后及每日跨天自动检查 GitHub Releases 最新版本（API + 302 重定向双通道免限流）；
+  - 发现新版本自动后台下载、执行完整性校验（PE/ZIP 文件头校验 + 失败自动回滚备份），在签到空闲时自动覆盖旧版本并重新启动；
+  - 主界面与托盘/菜单栏新增「检查更新」按钮与「自动检查更新」开关；
+- **合并严谨核验与防误触修复**：只有明确识别到已签到状态才记为成功，点击前重新核对桌面与窗口焦点状态。
 
 ### v1.2.0
 - **重磅新增 macOS 原生菜单栏版**：支持 Apple Silicon（M1/M2/M3/M4）与 Intel Mac，内置苹果原生 Vision 中文 OCR、AXUIElement 识别、权限一键引导、LaunchAgent 开机自启、合盖唤醒/解锁及跨天定时巡检；
@@ -62,12 +71,12 @@
 
 - **Windows（无需安装 Visual Studio）**：
   ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Version 1.2.0
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Version 1.3.0
   ```
 - **macOS（需已安装 Xcode Command Line Tools）**：
   ```bash
   chmod +x ./mac/build_mac.sh
-  ./mac/build_mac.sh 1.2.0
+  ./mac/build_mac.sh 1.3.0
   ```
 
 ---
