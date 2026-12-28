@@ -18,6 +18,19 @@ struct AppConfig: Codable {
     var waitSeconds: Int = 18
     var autoCheckUpdate: Bool = true
 
+    enum CodingKeys: String, CodingKey {
+        case doubaoAppPath
+        case autoStart
+        case startupDelaySeconds
+        case postAction
+        case onlyOncePerDay
+        case enableBackgroundWatch
+        case dailyCheckHour
+        case dailyCheckMinute
+        case waitSeconds
+        case autoCheckUpdate
+    }
+
     init() {}
 
     init(from decoder: Decoder) throws {

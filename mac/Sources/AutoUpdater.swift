@@ -224,7 +224,9 @@ enum AutoUpdater {
             throw NSError(domain: "AutoUpdater", code: 3, userInfo: [NSLocalizedDescriptionKey: "下载的安装包大小异常，已取消更新"])
         }
 
-        let headData = try FileHandle(forReadingFrom: zipURL).readData(ofLength: 2)
+        let fh = try FileHandle(forReadingFrom: zipURL)
+        defer { try? fh.close() }
+        let headData = fh.readData(ofLength: 2)
         guard headData.count == 2, headData[0] == 0x50, headData[1] == 0x4B else {
             throw NSError(domain: "AutoUpdater", code: 4, userInfo: [NSLocalizedDescriptionKey: "下载文件不是有效的 ZIP 压缩包"])
         }
