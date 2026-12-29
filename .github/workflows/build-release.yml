@@ -9,7 +9,7 @@ on:
       version:
         description: 'Version number without v prefix (e.g. 1.2.0)'
         required: false
-        default: '1.3.1'
+        default: '1.3.2'
 
 permissions:
   contents: write
@@ -84,15 +84,14 @@ jobs:
           cat <<EOF | sed 's/^          //' > release_notes.md
           ## 豆包每日自动签到助手 ${TAG}（Windows + macOS 双平台版）
 
-          ### 本次修复与更新
-          - **修复鼠标移动 / 窗口微调导致签到中止的 Bug（Windows + macOS 双平台）**：
-            - 优化鼠标空闲检测（过滤 8px 微抖，等待短暂停顿后即使仍在动鼠标也能顺畅完成点击，不再因为动了一下鼠标就放弃签到）；
-            - 扫描与点击前实时刷新豆包窗口坐标并置顶，若被临时通知/弹窗遮挡自动重试，大幅提升开机自动签到成功率；
-          - **支持自动检查更新与覆盖升级**：已安装 v1.3.0 的电脑可点击「检查更新」或等待自动检测，直接无缝覆盖升级到 ${TAG}！
+          ### 本次重点修复
+          - **彻底修复“关闭豆包后 2 秒又自动弹出来”的 Bug**：扫描循环不再反复拉起窗口；只要你手动点叉关闭或最小化豆包，程序会立刻尊重你的操作并停止本轮任务，当天不再反复弹出打扰。
+          - **修复“签到成功但卡片直接消失导致未记录完成、30 分钟后重复触发”的 Bug**：点击「立即签到」后，既识别「已签到」状态，也支持连续两次核验原卡片消失作为签到完成，并自动最小化豆包。
 
-          ### 下载选择指南
-          - **Windows 电脑（Win10 / Win11 64位）**：下载 \`DoubaoAutoCheckIn-v${VER}-win-x64.zip\`（推荐，含说明）或单文件 \`DoubaoAutoCheckIn-v${VER}-win-x64.exe\`。
-          - **苹果电脑（MacBook Air / Pro，M 芯片 & Intel 通用）**：下载 \`DoubaoAutoCheckIn-v${VER}-macos-universal.zip\`，解压后拖入「应用程序」文件夹即可。
+          ### 下载与升级
+          - 已安装 v1.3.0 / v1.3.1 的用户可直接等待自动更新或点击「检查更新」自动覆盖升级到 ${TAG}！
+          - **Windows（Win10 / Win11 64位）**：下载 \`DoubaoAutoCheckIn-v${VER}-win-x64.zip\` 或单文件 \`DoubaoAutoCheckIn-v${VER}-win-x64.exe\`。
+          - **macOS（MacBook Air / Pro，M 芯片 & Intel 通用）**：下载 \`DoubaoAutoCheckIn-v${VER}-macos-universal.zip\`。
           EOF
 
           gh release create "$TAG" \

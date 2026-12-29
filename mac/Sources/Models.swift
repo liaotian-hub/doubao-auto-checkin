@@ -57,6 +57,7 @@ enum CheckResultStatus {
     case success
     case alreadyDone
     case skipped
+    case userDismissed
     case notFoundOrMaybeDone
     case failed
 }
@@ -71,7 +72,7 @@ struct CheckResult {
 }
 
 final class StorageManager {
-    static let appVersion = "1.3.1"
+    static let appVersion = "1.3.2"
 
     static var dataDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!

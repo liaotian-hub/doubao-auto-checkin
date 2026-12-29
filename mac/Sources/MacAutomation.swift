@@ -187,7 +187,7 @@ enum MacAutomation {
 
     static func tryClick(_ point: CGPoint, app: NSRunningApplication, in win: TargetWindowInfo,
                          cancelled: () -> Bool) -> Bool {
-        guard !cancelled(), !isScreenLocked() else { return false }
+        guard !cancelled(), !isScreenLocked(), !app.isHidden, !app.isTerminated else { return false }
         let original = CGEvent(source: nil)?.location
 
         bringToFront(app: app)

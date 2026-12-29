@@ -375,6 +375,9 @@ namespace DailyCheckIn
         {
             if (token.IsCancellationRequested || !IsDesktopUnlocked()) return false;
 
+            RECT bounds;
+            if (!IsWindowReadyForAction(hWnd, out bounds)) return false;
+
             POINT orig;
             bool hasOrig = GetCursorPos(out orig);
             POINT target = new POINT { X = point.X, Y = point.Y };
@@ -382,7 +385,6 @@ namespace DailyCheckIn
             BringToFront(hWnd);
             if (token.WaitHandle.WaitOne(80)) return false;
 
-            RECT bounds;
             if (!IsWindowReadyForAction(hWnd, out bounds)) return false;
             if (point.X < bounds.Left || point.X > bounds.Right || point.Y < bounds.Top || point.Y > bounds.Bottom)
                 return false;

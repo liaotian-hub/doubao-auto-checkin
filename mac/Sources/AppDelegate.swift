@@ -568,7 +568,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
             DispatchQueue.main.async {
                 self.state = stSnapshot
-                if !forceManual && !res.countsAsDoneToday && res.status != .skipped {
+                if !forceManual && res.status == .userDismissed {
+                    let today = StorageManager.todayString()
+                    if self.autoRetryDate != today { self.resetDailyAutoRetryState() }
+                    self.autoFailCountToday = self.maxAutoAttemptsPerDay
+                    self.appendLog("已尊重你的操作，今天不再自动弹出豆包（如需补签可手动点击「立即签到测试」）。")
+                } else if !forceManual && !res.countsAsDoneToday && res.status != .skipped {
                     let today = StorageManager.todayString()
                     if self.autoRetryDate != today { self.resetDailyAutoRetryState() }
                     self.autoFailCountToday += 1
@@ -629,6 +634,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         switch res.status {
         case .success, .alreadyDone: icon = "✅"
         case .skipped: icon = "⏭️"
+        case .userDismissed: icon = "⏸️"
         case .notFoundOrMaybeDone: icon = "ℹ️"
         case .failed: icon = "❌"
         }

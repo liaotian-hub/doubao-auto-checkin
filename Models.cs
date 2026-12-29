@@ -66,6 +66,7 @@ namespace DailyCheckIn
         Success,
         AlreadyDone,
         Skipped,
+        UserDismissed,
         NotFoundOrMaybeDone,
         Failed
     }
@@ -87,7 +88,7 @@ namespace DailyCheckIn
 
     public static class StorageManager
     {
-        public const string AppVersion = "1.3.1";
+        public const string AppVersion = "1.3.2";
 
         public static string DataDir
         {

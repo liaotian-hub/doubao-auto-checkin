@@ -767,7 +767,15 @@ namespace DailyCheckIn
                 try
                 {
                     var res = _runner.RunDoubao(_config, _state, forceManual, token);
-                    if (!forceManual && res != null && !res.CountsAsDoneToday && res.Status != CheckResultStatus.Skipped)
+                    if (!forceManual && res != null && res.Status == CheckResultStatus.UserDismissed)
+                    {
+                        // User explicitly closed/minimized Doubao -> stop bothering them for the rest of today!
+                        string today = StorageManager.TodayString();
+                        if (_autoRetryDate != today) ResetDailyAutoRetryState();
+                        _autoFailCountToday = MaxAutoAttemptsPerDay;
+                        AppendLogSafe("已尊重你的操作，今天不再自动弹出豆包（如需补签可手动点击「立即签到测试」）。");
+                    }
+                    else if (!forceManual && res != null && !res.CountsAsDoneToday && res.Status != CheckResultStatus.Skipped)
                     {
                         string today = StorageManager.TodayString();
                         if (_autoRetryDate != today) ResetDailyAutoRetryState();
@@ -808,6 +816,7 @@ namespace DailyCheckIn
             string icon = "✅";
             bool hasIssue = false;
             if (res.Status == CheckResultStatus.Skipped) icon = "⏭️";
+            else if (res.Status == CheckResultStatus.UserDismissed) icon = "⏸️";
             else if (res.Status == CheckResultStatus.NotFoundOrMaybeDone) { icon = "ℹ️"; hasIssue = true; }
             else if (res.Status == CheckResultStatus.Failed) { icon = "❌"; hasIssue = true; }
 

@@ -107,6 +107,8 @@ namespace DailyCheckIn
             SleepCancellable(2200, token);
 
             // 3. Poll for bottom-left sign-in card
+            // IMPORTANT: BringToFront was called ONCE above. Never force-reopen Doubao inside the loop
+            // so if the user clicks the red X / minimizes Doubao, we respect it immediately and stop!
             var postAction = (PostActionMode)config.PostAction;
             var scanSw = Stopwatch.StartNew();
             int scanCount = 0;
@@ -120,12 +122,11 @@ namespace DailyCheckIn
                     return Pending(state, today, "检测到系统已锁屏，本次暂停");
 
                 scanCount++;
-                NativeWin32.BringToFront(hWnd);
                 NativeWin32.RECT winRect;
                 if (!NativeWin32.IsWindowReadyForAction(hWnd, out winRect))
                 {
-                    SleepCancellable(800, token);
-                    continue;
+                    Log("ℹ️ 检测到你已关闭或最小化豆包窗口，立即停止本轮自动签到，不再重复弹出。");
+                    return new CheckResult { Status = CheckResultStatus.UserDismissed, Message = "已手动关闭豆包，今日暂停自动打扰" };
                 }
 
                 DetectionResult det = RecognitionEngine.DetectDoubao(hWnd, winRect);
@@ -148,17 +149,15 @@ namespace DailyCheckIn
                     if (!NativeWin32.WaitForBriefMousePause(2000, token))
                         return new CheckResult { Status = CheckResultStatus.Failed, Message = "已取消" };
 
-                    // Refresh window bounds & re-detect right before clicking so coordinates are always accurate
-                    NativeWin32.BringToFront(hWnd);
-                    SleepCancellable(150, token);
+                    // Respect user if they closed/minimized Doubao while we waited
                     if (!NativeWin32.IsWindowReadyForAction(hWnd, out winRect))
                     {
-                        SleepCancellable(800, token);
-                        continue;
+                        Log("ℹ️ 检测到你已关闭或最小化豆包窗口，立即停止本轮签到。");
+                        return new CheckResult { Status = CheckResultStatus.UserDismissed, Message = "已手动关闭豆包，今日暂停自动打扰" };
                     }
 
+                    // Re-detect right before clicking so coordinates stay accurate
                     var fresh = RecognitionEngine.DetectDoubao(hWnd, winRect);
-                    Point clickPt = fresh.Outcome == DetectionOutcome.FoundButton ? fresh.ScreenClickPoint : det.ScreenClickPoint;
                     if (fresh.Outcome == DetectionOutcome.AlreadySignedIn)
                     {
                         Log("✅ " + fresh.Detail);
@@ -166,21 +165,34 @@ namespace DailyCheckIn
                         SaveOutcome(state, today, CheckResultStatus.AlreadyDone, "今日已签到");
                         return new CheckResult { Status = CheckResultStatus.AlreadyDone, Message = "今日已签到" };
                     }
+                    Point clickPt = fresh.Outcome == DetectionOutcome.FoundButton ? fresh.ScreenClickPoint : det.ScreenClickPoint;
 
                     if (!NativeWin32.TryClick(hWnd, clickPt, token))
                     {
+                        if (!NativeWin32.IsWindowReadyForAction(hWnd, out winRect))
+                        {
+                            Log("ℹ️ 检测到豆包窗口已关闭/最小化，停止重试。");
+                            return new CheckResult { Status = CheckResultStatus.UserDismissed, Message = "已手动关闭豆包，今日暂停自动打扰" };
+                        }
                         Log("⚠️ 目标区域暂时被其他窗口遮挡，1 秒后重试...");
                         SleepCancellable(1000, token);
                         continue;
                     }
 
-                    Log("🖱️ 已点击「立即签到」，等待明确的已签到提示...");
+                    Log("🖱️ 已点击「立即签到」，等待签到结果核验...");
+                    int vanishedConfirmCount = 0;
                     for (int attempt = 0; attempt < 3; attempt++)
                     {
-                        SleepCancellable(attempt == 0 ? 1600 : 900, token);
+                        SleepCancellable(attempt == 0 ? 1800 : 1000, token);
                         if (token.IsCancellationRequested || !NativeWin32.IsDesktopUnlocked()) break;
                         NativeWin32.RECT curRect;
-                        if (!NativeWin32.IsWindowReadyForAction(hWnd, out curRect)) continue;
+                        if (!NativeWin32.IsWindowReadyForAction(hWnd, out curRect))
+                        {
+                            // User already closed/minimized Doubao right after clicking
+                            Log("ℹ️ 豆包窗口已关闭/最小化，结束核验。");
+                            SaveOutcome(state, today, CheckResultStatus.Success, "已点击签到");
+                            return new CheckResult { Status = CheckResultStatus.Success, Message = "已点击签到" };
+                        }
                         var verify = RecognitionEngine.DetectDoubao(hWnd, curRect);
                         if (verify.Outcome == DetectionOutcome.AlreadySignedIn)
                         {
@@ -189,8 +201,25 @@ namespace DailyCheckIn
                             FinishWindow(hWnd, postAction);
                             return new CheckResult { Status = CheckResultStatus.Success, Message = "签到成功" };
                         }
+                        if (verify.Outcome == DetectionOutcome.NotFound)
+                        {
+                            // Doubao often dismisses the sign-in card immediately after successful check-in.
+                            // Confirm twice in a row while Doubao is still visible on screen.
+                            vanishedConfirmCount++;
+                            if (vanishedConfirmCount >= 2)
+                            {
+                                Log("✅ 豆包签到成功！（点击后签到卡片已消失）");
+                                SaveOutcome(state, today, CheckResultStatus.Success, "签到成功（卡片已消失）");
+                                FinishWindow(hWnd, postAction);
+                                return new CheckResult { Status = CheckResultStatus.Success, Message = "签到成功（卡片已消失）" };
+                            }
+                        }
+                        else
+                        {
+                            vanishedConfirmCount = 0;
+                        }
                     }
-                    return Pending(state, today, "已点击，待确认。请在豆包内查看签到状态");
+                    return Pending(state, today, "已点击，但按钮仍在，请在豆包内确认");
                 }
                 else
                 {

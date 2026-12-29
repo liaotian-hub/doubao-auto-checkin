@@ -96,6 +96,8 @@ final class CheckInRunner {
         sleepCancellable(2.2)
 
         // 3. Poll for sign-in card
+        // IMPORTANT: BringToFront was called ONCE above. Never force-reopen Doubao inside the loop
+        // so if the user closes/hides Doubao, we respect it immediately and stop!
         let postAction = PostActionMode(rawValue: config.postAction) ?? .hideApp
         let scanStart = Date()
         var scanCount = 0
@@ -110,10 +112,15 @@ final class CheckInRunner {
             }
 
             scanCount += 1
-            MacAutomation.bringToFront(app: app)
-            if let freshWin = MacAutomation.findMainWindow(for: app.processIdentifier) {
-                win = freshWin
+            if app.isHidden || app.isTerminated {
+                log("ℹ️ 检测到你已隐藏或关闭豆包，立即停止本轮自动签到，不再重复弹出。")
+                return CheckResult(status: .userDismissed, message: "已手动关闭豆包，今日暂停自动打扰")
             }
+            guard let freshWin = MacAutomation.findMainWindow(for: app.processIdentifier) else {
+                log("ℹ️ 检测到你已关闭或最小化豆包窗口，立即停止本轮自动签到，不再重复弹出。")
+                return CheckResult(status: .userDismissed, message: "已手动关闭豆包，今日暂停自动打扰")
+            }
+            win = freshWin
 
             let det = RecognitionEngine.detectDoubao(window: win)
             if cancelRequested {
@@ -135,11 +142,15 @@ final class CheckInRunner {
                     return CheckResult(status: .failed, message: "已取消")
                 }
 
-                MacAutomation.bringToFront(app: app)
-                sleepCancellable(0.15)
-                if let freshWin = MacAutomation.findMainWindow(for: app.processIdentifier) {
-                    win = freshWin
+                if app.isHidden || app.isTerminated {
+                    log("ℹ️ 检测到你已隐藏/关闭豆包，停止本轮签到。")
+                    return CheckResult(status: .userDismissed, message: "已手动关闭豆包，今日暂停自动打扰")
                 }
+                guard let latestWin = MacAutomation.findMainWindow(for: app.processIdentifier) else {
+                    log("ℹ️ 检测到豆包窗口已关闭/最小化，停止本轮签到。")
+                    return CheckResult(status: .userDismissed, message: "已手动关闭豆包，今日暂停自动打扰")
+                }
+                win = latestWin
 
                 let fresh = RecognitionEngine.detectDoubao(window: win)
                 if fresh.outcome == .alreadySignedIn {
@@ -151,18 +162,29 @@ final class CheckInRunner {
                 let clickPt = (fresh.outcome == .foundButton) ? fresh.screenPoint : det.screenPoint
 
                 guard MacAutomation.tryClick(clickPt, app: app, in: win, cancelled: { self.cancelRequested }) else {
+                    if app.isHidden || app.isTerminated || MacAutomation.findMainWindow(for: app.processIdentifier) == nil {
+                        log("ℹ️ 检测到豆包窗口已关闭/隐藏，停止重试。")
+                        return CheckResult(status: .userDismissed, message: "已手动关闭豆包，今日暂停自动打扰")
+                    }
                     log("⚠️ 目标区域暂时被其他窗口遮挡，1 秒后重试...")
                     sleepCancellable(1.0)
                     continue
                 }
 
-                log("🖱️ 已点击「立即签到」，等待明确的已签到提示…")
+                log("🖱️ 已点击「立即签到」，等待签到结果核验…")
+                var vanishedConfirmCount = 0
                 for attempt in 0..<3 {
-                    sleepCancellable(attempt == 0 ? 1.6 : 0.9)
+                    sleepCancellable(attempt == 0 ? 1.8 : 1.0)
                     guard !cancelRequested, !MacAutomation.isScreenLocked() else { break }
-                    if let curWin = MacAutomation.findMainWindow(for: app.processIdentifier) {
-                        win = curWin
+                    if app.isHidden || app.isTerminated {
+                        saveOutcome(&state, today: today, status: .success, message: "已点击签到")
+                        return CheckResult(status: .success, message: "已点击签到")
                     }
+                    guard let curWin = MacAutomation.findMainWindow(for: app.processIdentifier) else {
+                        saveOutcome(&state, today: today, status: .success, message: "已点击签到")
+                        return CheckResult(status: .success, message: "已点击签到")
+                    }
+                    win = curWin
                     let verify = RecognitionEngine.detectDoubao(window: win)
                     if verify.outcome == .alreadySignedIn {
                         log("✅ 豆包签到成功！（\(verify.detail)）")
@@ -170,8 +192,19 @@ final class CheckInRunner {
                         finishWindow(app: app, mode: postAction)
                         return CheckResult(status: .success, message: "签到成功")
                     }
+                    if verify.outcome == .notFound {
+                        vanishedConfirmCount += 1
+                        if vanishedConfirmCount >= 2 {
+                            log("✅ 豆包签到成功！（点击后签到卡片已消失）")
+                            saveOutcome(&state, today: today, status: .success, message: "签到成功（卡片已消失）")
+                            finishWindow(app: app, mode: postAction)
+                            return CheckResult(status: .success, message: "签到成功（卡片已消失）")
+                        }
+                    } else {
+                        vanishedConfirmCount = 0
+                    }
                 }
-                return pending(&state, today, "已点击，待确认。请在豆包内查看签到状态")
+                return pending(&state, today, "已点击，但按钮仍在，请在豆包内确认")
             } else if scanCount == 1 || scanCount % 4 == 0 {
                 log("… 第 \(scanCount) 次扫描：\(det.detail)（继续等待卡片加载）")
             }
