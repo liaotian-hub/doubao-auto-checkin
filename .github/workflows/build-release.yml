@@ -80,6 +80,12 @@ jobs:
           TAG="${{ github.ref_name }}"
           VER="${TAG#v}"
           ls -la release-assets/
+          # SHA256 checksums for client-side update integrity verification
+          (cd release-assets && sha256sum \
+            "DoubaoAutoCheckIn-v${VER}-macos-universal.zip" \
+            "DoubaoAutoCheckIn-v${VER}-win-x64.zip" \
+            "DoubaoAutoCheckIn-v${VER}-win-x64.exe" > checksums.txt)
+          cat release-assets/checksums.txt
 
           cat <<EOF | sed 's/^          //' > release_notes.md
           ## 豆包每日自动签到助手 ${TAG}（Windows + macOS 双平台版）
@@ -98,5 +104,6 @@ jobs:
             "release-assets/DoubaoAutoCheckIn-v${VER}-macos-universal.zip#DoubaoAutoCheckIn-v${VER}-macos-universal.zip（macOS 通用版：支持 MacBook Air M芯片 & Intel）" \
             "release-assets/DoubaoAutoCheckIn-v${VER}-win-x64.zip#DoubaoAutoCheckIn-v${VER}-win-x64.zip（Windows 64位推荐：内含程序与使用说明）" \
             "release-assets/DoubaoAutoCheckIn-v${VER}-win-x64.exe#DoubaoAutoCheckIn-v${VER}-win-x64.exe（Windows 单文件绿色版）" \
+            "release-assets/checksums.txt#checksums.txt（SHA256 校验文件，自动更新完整性校验用）" \
             --title "${TAG} - Windows + macOS 双平台正式版" \
             --notes-file release_notes.md
