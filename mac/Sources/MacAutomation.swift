@@ -152,27 +152,24 @@ enum MacAutomation {
         return CGWindowListCreateImage(rect, .optionOnScreenOnly, kCGNullWindowID, [.bestResolution])
     }
 
-    static func targetUnchanged(_ win: TargetWindowInfo) -> Bool {
-        guard !isScreenLocked(),
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == win.ownerPID,
-              let now = findMainWindow(for: win.ownerPID) else { return false }
-        return now.windowID == win.windowID && now.bounds == win.bounds
-    }
-
-    static func waitForMouseIdle(cancelled: () -> Bool) -> CGPoint? {
+    /// Gently waits up to 2.0s for a brief mouse pause (tolerate <= 8pt jitter).
+    /// Never aborts check-in just because the user is moving the mouse; returns false only on cancellation.
+    static func waitForBriefMousePause(maxWaitSeconds: Double = 2.0, cancelled: () -> Bool) -> Bool {
         let start = ProcessInfo.processInfo.systemUptime
         var stable = start
-        guard var previous = CGEvent(source: nil)?.location else { return nil }
-        while ProcessInfo.processInfo.systemUptime - start < 3.5 {
+        guard var previous = CGEvent(source: nil)?.location else { return !cancelled() }
+        while ProcessInfo.processInfo.systemUptime - start < maxWaitSeconds {
             Thread.sleep(forTimeInterval: 0.1)
-            guard !cancelled(), let current = CGEvent(source: nil)?.location else { return nil }
-            if current != previous {
+            if cancelled() { return false }
+            guard let current = CGEvent(source: nil)?.location else { return true }
+            let dist = abs(current.x - previous.x) + abs(current.y - previous.y)
+            if dist > 8 {
                 previous = current
                 stable = ProcessInfo.processInfo.systemUptime
             }
-            if ProcessInfo.processInfo.systemUptime - stable >= 0.6 { return current }
+            if ProcessInfo.processInfo.systemUptime - stable >= 0.35 { return true }
         }
-        return nil
+        return !cancelled()
     }
 
     private static func targetAtPoint(_ win: TargetWindowInfo, _ point: CGPoint) -> Bool {
@@ -188,29 +185,34 @@ enum MacAutomation {
         return false
     }
 
-    static func tryClick(_ point: CGPoint, in win: TargetWindowInfo, idle: CGPoint,
+    static func tryClick(_ point: CGPoint, app: NSRunningApplication, in win: TargetWindowInfo,
                          cancelled: () -> Bool) -> Bool {
-        guard targetUnchanged(win), targetAtPoint(win, point), !cancelled(),
-              CGEvent(source: nil)?.location == idle,
+        guard !cancelled(), !isScreenLocked() else { return false }
+        let original = CGEvent(source: nil)?.location
+
+        bringToFront(app: app)
+        Thread.sleep(forTimeInterval: 0.08)
+        guard !cancelled(), !isScreenLocked(), targetAtPoint(win, point),
               let src = CGEventSource(stateID: .hidSystemState),
               let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
               let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
               let up = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
         else { return false }
+
         move.post(tap: .cghidEventTap)
         defer {
-            if let cursor = CGEvent(source: nil)?.location,
-               abs(cursor.x - point.x) <= 1, abs(cursor.y - point.y) <= 1 {
-                CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: idle,
+            Thread.sleep(forTimeInterval: 0.05)
+            if let orig = original, let cursor = CGEvent(source: nil)?.location,
+               abs(cursor.x - point.x) <= 30, abs(cursor.y - point.y) <= 30 {
+                CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: orig,
                         mouseButton: .left)?.post(tap: .cghidEventTap)
             }
         }
-        Thread.sleep(forTimeInterval: 0.14)
-        guard targetUnchanged(win), targetAtPoint(win, point), !cancelled(),
-              let cursor = CGEvent(source: nil)?.location,
-              abs(cursor.x - point.x) <= 1, abs(cursor.y - point.y) <= 1 else { return false }
+        Thread.sleep(forTimeInterval: 0.05)
+        guard !cancelled(), !isScreenLocked() else { return false }
+        move.post(tap: .cghidEventTap)
         down.post(tap: .cghidEventTap)
-        Thread.sleep(forTimeInterval: 0.06)
+        Thread.sleep(forTimeInterval: 0.05)
         up.post(tap: .cghidEventTap)
         return true
     }

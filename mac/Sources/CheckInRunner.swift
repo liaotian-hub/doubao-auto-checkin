@@ -84,7 +84,7 @@ final class CheckInRunner {
             sleepCancellable(0.7)
         }
 
-        guard let app = runningApp, let win = targetWin else {
+        guard let app = runningApp, var win = targetWin else {
             let msg = "等待豆包主窗口超时（请确认豆包能正常打开）"
             log("❌ \(msg)")
             saveOutcome(&state, today: today, status: .failed, message: msg)
@@ -105,13 +105,19 @@ final class CheckInRunner {
                 return CheckResult(status: .failed, message: "已取消")
             }
 
-            scanCount += 1
-            guard MacAutomation.targetUnchanged(win) else {
-                return pending(&state, today, "窗口已变化、失焦或锁屏，暂停操作")
+            if MacAutomation.isScreenLocked() {
+                return pending(&state, today, "检测到系统已锁屏，本次暂停")
             }
+
+            scanCount += 1
+            MacAutomation.bringToFront(app: app)
+            if let freshWin = MacAutomation.findMainWindow(for: app.processIdentifier) {
+                win = freshWin
+            }
+
             let det = RecognitionEngine.detectDoubao(window: win)
-            guard !cancelRequested, MacAutomation.targetUnchanged(win) else {
-                return pending(&state, today, "已取消或窗口变化，本次暂停")
+            if cancelRequested {
+                return CheckResult(status: .failed, message: "已取消")
             }
 
             if det.outcome == .alreadySignedIn {
@@ -122,26 +128,48 @@ final class CheckInRunner {
             }
 
             if det.outcome == .foundButton {
-                guard let idle = MacAutomation.waitForMouseIdle(cancelled: { self.cancelRequested }),
-                      MacAutomation.targetUnchanged(win) else {
-                    return pending(&state, today, "操作已取消、鼠标忙或窗口变化，未点击")
+                log(String(format: "🎯 识别到按钮（%@）：%@，坐标 (%.0f, %.0f)",
+                           det.source, det.detail, det.screenPoint.x, det.screenPoint.y))
+
+                guard MacAutomation.waitForBriefMousePause(maxWaitSeconds: 2.0, cancelled: { self.cancelRequested }) else {
+                    return CheckResult(status: .failed, message: "已取消")
                 }
+
+                MacAutomation.bringToFront(app: app)
+                sleepCancellable(0.15)
+                if let freshWin = MacAutomation.findMainWindow(for: app.processIdentifier) {
+                    win = freshWin
+                }
+
                 let fresh = RecognitionEngine.detectDoubao(window: win)
-                guard fresh.outcome == .foundButton,
-                      MacAutomation.tryClick(fresh.screenPoint, in: win, idle: idle,
-                                             cancelled: { self.cancelRequested }) else {
-                    return pending(&state, today, "未能确认按钮或操作被中断，请手动检查")
+                if fresh.outcome == .alreadySignedIn {
+                    log("✅ \(fresh.detail)")
+                    finishWindow(app: app, mode: postAction)
+                    saveOutcome(&state, today: today, status: .alreadyDone, message: "今日已签到")
+                    return CheckResult(status: .alreadyDone, message: "今日已签到")
                 }
-                log("已点击，等待明确的已签到提示…")
+                let clickPt = (fresh.outcome == .foundButton) ? fresh.screenPoint : det.screenPoint
+
+                guard MacAutomation.tryClick(clickPt, app: app, in: win, cancelled: { self.cancelRequested }) else {
+                    log("⚠️ 目标区域暂时被其他窗口遮挡，1 秒后重试...")
+                    sleepCancellable(1.0)
+                    continue
+                }
+
+                log("🖱️ 已点击「立即签到」，等待明确的已签到提示…")
                 for attempt in 0..<3 {
                     sleepCancellable(attempt == 0 ? 1.6 : 0.9)
-                    guard !cancelRequested, MacAutomation.targetUnchanged(win) else { break }
+                    guard !cancelRequested, !MacAutomation.isScreenLocked() else { break }
+                    if let curWin = MacAutomation.findMainWindow(for: app.processIdentifier) {
+                        win = curWin
+                    }
                     let verify = RecognitionEngine.detectDoubao(window: win)
-                    guard verify.outcome == .alreadySignedIn else { continue }
-                    guard !cancelRequested, MacAutomation.targetUnchanged(win) else { break }
-                    saveOutcome(&state, today: today, status: .success, message: "签到成功")
-                    finishWindow(app: app, mode: postAction)
-                    return CheckResult(status: .success, message: "签到成功")
+                    if verify.outcome == .alreadySignedIn {
+                        log("✅ 豆包签到成功！（\(verify.detail)）")
+                        saveOutcome(&state, today: today, status: .success, message: "签到成功")
+                        finishWindow(app: app, mode: postAction)
+                        return CheckResult(status: .success, message: "签到成功")
+                    }
                 }
                 return pending(&state, today, "已点击，待确认。请在豆包内查看签到状态")
             } else if scanCount == 1 || scanCount % 4 == 0 {

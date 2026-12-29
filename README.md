@@ -34,12 +34,12 @@
 前往本仓库右侧 [**Releases**](https://github.com/liaotian-hub/doubao-auto-checkin/releases) 页面下载对应系统版本：
 
 ### Windows 用户（Win10 / Win11 64 位）
-1. 下载 `DoubaoAutoCheckIn-v1.3.0-win-x64.zip`（推荐，含使用说明）或单文件 `DoubaoAutoCheckIn-v1.3.0-win-x64.exe`。
+1. 下载 `DoubaoAutoCheckIn-v1.3.1-win-x64.zip`（推荐，含使用说明）或单文件 `DoubaoAutoCheckIn-v1.3.1-win-x64.exe`。
 2. 解压后放到固定目录（如 `D:\工具\` 或桌面），双击打开。
 3. 确认已自动识别本机豆包路径，点击 **「▶ 立即签到测试」** 即可验证；关闭窗口会自动隐藏到右下角托盘继续守护（请勿右键退出）。
 
 ### macOS 用户（MacBook Air / Pro，M1~M4 与 Intel 通用）
-1. 下载 `DoubaoAutoCheckIn-v1.3.0-macos-universal.zip`，解压后将 **「豆包每日自动签到助手.app」** 拖入 **「应用程序 (Applications)」** 文件夹。
+1. 下载 `DoubaoAutoCheckIn-v1.3.1-macos-universal.zip`，解压后将 **「豆包每日自动签到助手.app」** 拖入 **「应用程序 (Applications)」** 文件夹。
 2. 当前构建没有开发者公证。请核对来源，遇到系统安全提示时先停止，必要时从已审查的源码自行构建。
 3. **核对权限**：主界面顶部内置一键跳转按钮，开启 **「辅助功能」**（模拟点击）和 **「屏幕录制」**（使用本地 Vision OCR 时需要）权限后重启一次助手。
 4. 点击 **「▶ 立即签到测试」** 验证，之后关闭窗口即常驻顶部菜单栏守护。
@@ -47,6 +47,11 @@
 ---
 
 ## 更新日志
+
+### v1.3.1
+- **修复鼠标移动或窗口轻微变动导致签到直接中止的 Bug（Windows + macOS 双平台）**：
+  - 放宽光电鼠标微抖容差（8px），等待短暂停顿后即使仍在动鼠标也继续完成点击，点击瞬间自动校准目标坐标并还原鼠标位置，不再因鼠标动一下就放弃签到；
+  - 扫描与点击前实时刷新豆包窗口位置与前台状态，若目标区域被临时弹窗遮挡自动 1 秒后重试，不再直接退出。
 
 ### v1.3.0
 - **新增自动检查与覆盖更新功能（Windows + macOS 双平台）**：

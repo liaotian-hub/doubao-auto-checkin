@@ -336,44 +336,71 @@ namespace DailyCheckIn
         [DllImport("user32.dll")]
         private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
 
-        public static bool TargetUnchanged(IntPtr hWnd, RECT expected)
+        public static bool IsWindowReadyForAction(IntPtr hWnd, out RECT bounds)
         {
-            RECT current;
-            return GetForegroundWindow() == hWnd && IsDesktopUnlocked() && !IsIconic(hWnd)
-                && GetWindowBounds(hWnd, out current) && current.Equals(expected);
+            bounds = new RECT();
+            if (hWnd == IntPtr.Zero || !IsDesktopUnlocked() || !IsWindowVisible(hWnd) || IsIconic(hWnd))
+                return false;
+            return GetWindowBounds(hWnd, out bounds) && bounds.Width >= 200 && bounds.Height >= 200;
         }
 
-        public static bool WaitForMouseIdle(int maxWaitMs, CancellationToken token, out POINT idle)
+        /// <summary>
+        /// Gently waits up to maxWaitMs for the mouse to pause briefly (tolerate <= 8px sensor jitter).
+        /// Never aborts check-in just because the user is moving the mouse; returns false only on cancellation.
+        /// </summary>
+        public static bool WaitForBriefMousePause(int maxWaitMs, CancellationToken token)
         {
-            if (!GetCursorPos(out idle)) return false;
+            POINT prev;
+            if (!GetCursorPos(out prev)) return !token.IsCancellationRequested;
             var total = Stopwatch.StartNew();
             var stable = Stopwatch.StartNew();
             while (total.ElapsedMilliseconds < maxWaitMs)
             {
+                if (token.WaitHandle.WaitOne(100)) return false;
                 POINT cur;
-                if (token.WaitHandle.WaitOne(100) || !GetCursorPos(out cur)) return false;
-                if (!cur.Equals(idle)) { idle = cur; stable.Restart(); }
-                if (stable.ElapsedMilliseconds >= 600) return true;
+                if (!GetCursorPos(out cur)) return true;
+                int dist = Math.Abs(cur.X - prev.X) + Math.Abs(cur.Y - prev.Y);
+                if (dist > 8)
+                {
+                    prev = cur;
+                    stable.Restart();
+                }
+                if (stable.ElapsedMilliseconds >= 350) return true;
             }
-            return false;
+            // Proceed anyway after brief wait so moving the mouse never prevents check-in
+            return !token.IsCancellationRequested;
         }
 
-        private static bool IsPointerAt(POINT point)
+        public static bool TryClick(IntPtr hWnd, Point point, CancellationToken token)
         {
-            POINT current;
-            return GetCursorPos(out current) && point.Equals(current);
-        }
+            if (token.IsCancellationRequested || !IsDesktopUnlocked()) return false;
 
-        public static bool TryClick(IntPtr hWnd, RECT bounds, Point point, POINT idle, CancellationToken token)
-        {
+            POINT orig;
+            bool hasOrig = GetCursorPos(out orig);
             POINT target = new POINT { X = point.X, Y = point.Y };
-            if (!TargetUnchanged(hWnd, bounds) || !IsPointerAt(idle) || token.IsCancellationRequested
-                || !SetCursorPos(point.X, point.Y)) return false;
+
+            BringToFront(hWnd);
+            if (token.WaitHandle.WaitOne(80)) return false;
+
+            RECT bounds;
+            if (!IsWindowReadyForAction(hWnd, out bounds)) return false;
+            if (point.X < bounds.Left || point.X > bounds.Right || point.Y < bounds.Top || point.Y > bounds.Bottom)
+                return false;
+
+            // Safety check: confirm the target screen point belongs to Doubao window (not another popup covering it)
+            IntPtr hitWnd = WindowFromPoint(target);
+            IntPtr hitRoot = hitWnd != IntPtr.Zero ? GetAncestor(hitWnd, 2) : IntPtr.Zero;
+            if (hitRoot != hWnd && hitWnd != hWnd)
+                return false;
+
+            if (!SetCursorPos(point.X, point.Y)) return false;
             try
             {
-                if (token.WaitHandle.WaitOne(140) || !TargetUnchanged(hWnd, bounds)
-                    || !IsPointerAt(target) || GetAncestor(WindowFromPoint(target), 2) != hWnd
-                    || token.IsCancellationRequested) return false;
+                if (token.WaitHandle.WaitOne(50)) return false;
+                if (!IsDesktopUnlocked()) return false;
+
+                // Ensure cursor is right on target right before clicking (in case user moved mouse during those 50ms)
+                SetCursorPos(point.X, point.Y);
 
                 var inputs = new INPUT[2];
                 inputs[0].type = INPUT_MOUSE;
@@ -384,8 +411,16 @@ namespace DailyCheckIn
             }
             finally
             {
-                Thread.Sleep(120);
-                if (IsPointerAt(target)) SetCursorPos(idle.X, idle.Y);
+                Thread.Sleep(50);
+                if (hasOrig)
+                {
+                    // Restore user's cursor gently only if cursor is still near the button (didn't yank away)
+                    POINT cur;
+                    if (GetCursorPos(out cur) && Math.Abs(cur.X - point.X) <= 30 && Math.Abs(cur.Y - point.Y) <= 30)
+                    {
+                        SetCursorPos(orig.X, orig.Y);
+                    }
+                }
             }
         }
     }
