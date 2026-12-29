@@ -707,7 +707,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
 
             do {
-                let newAppURL = try AutoUpdater.downloadAndExtractNewApp(downloadURL: res.downloadURL, currentVersion: StorageManager.appVersion)
+                let newAppURL = try AutoUpdater.downloadAndExtractNewApp(downloadURL: res.downloadURL, assetName: res.assetName, checksumsURL: res.checksumsURL, currentVersion: StorageManager.appVersion)
                 DispatchQueue.main.async {
                     self.appendLog("✅ 新版本下载并校验通过，准备覆盖旧版本并自动重启...")
                 }

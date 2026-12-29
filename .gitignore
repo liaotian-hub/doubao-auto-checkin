@@ -21,3 +21,12 @@ obj/
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# Secrets & credentials (security hardening 2026-12-29: never commit these)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*
+*secret*

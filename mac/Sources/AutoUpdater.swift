@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import CryptoKit
 
 private struct GitHubReleasePayload: Decodable {
     let tag_name: String
@@ -19,6 +20,7 @@ struct UpdateCheckResult {
     let latestVersion: String
     let downloadURL: String
     let assetName: String
+    var checksumsURL: String = ""
     let releaseURL: String
     let errorMessage: String
 }
@@ -108,7 +110,11 @@ enum AutoUpdater {
 
             var dlURL = ""
             var dlName = ""
+            var checksumsURL = ""
             if let assets = dto.assets {
+                if let cs = assets.first(where: { $0.name.lowercased() == "checksums.txt" }) {
+                    checksumsURL = cs.browser_download_url
+                }
                 if let macAsset = assets.first(where: { $0.name.lowercased().hasSuffix("-macos-universal.zip") })
                     ?? assets.first(where: { $0.name.lowercased().contains("macos") && $0.name.lowercased().hasSuffix(".zip") }) {
                     dlURL = macAsset.browser_download_url
@@ -122,6 +128,7 @@ enum AutoUpdater {
                 latestVersion: latest,
                 downloadURL: dlURL,
                 assetName: dlName,
+                checksumsURL: checksumsURL,
                 releaseURL: dto.html_url ?? "",
                 errorMessage: ""
             )
@@ -160,6 +167,7 @@ enum AutoUpdater {
             let latest = tag.replacingOccurrences(of: "^[vV]", with: "", options: .regularExpression)
             let assetName = "DoubaoAutoCheckIn-v\(latest)-macos-universal.zip"
             let dlURL = "https://github.com/\(repoSlug)/releases/download/\(tag)/\(assetName)"
+            let checksumsURL = "https://github.com/\(repoSlug)/releases/download/\(tag)/checksums.txt"
 
             outResult = UpdateCheckResult(
                 success: true,
@@ -167,6 +175,7 @@ enum AutoUpdater {
                 latestVersion: latest,
                 downloadURL: dlURL,
                 assetName: assetName,
+                checksumsURL: checksumsURL,
                 releaseURL: finalURL,
                 errorMessage: ""
             )
@@ -176,9 +185,72 @@ enum AutoUpdater {
         return outResult
     }
 
-    static func downloadAndExtractNewApp(downloadURL: String, currentVersion: String) throws -> URL {
+    // Only these hosts may serve update downloads / checksums.
+    private static let allowedDownloadHosts: Set<String> = [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+    ]
+
+    private static func isAllowedDownloadURL(_ url: URL?) -> Bool {
+        guard let url = url, url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased() else { return false }
+        return allowedDownloadHosts.contains(host)
+    }
+
+    // checksums.txt format: one "<sha256>  <filename>" per line (sha256sum style).
+    private static func verifySHA256(fileURL: URL, assetName: String, checksumsURL: String, currentVersion: String) throws {
+        guard !checksumsURL.isEmpty, !assetName.isEmpty,
+              let csURL = URL(string: checksumsURL), isAllowedDownloadURL(csURL) else {
+            throw NSError(domain: "AutoUpdater", code: 8, userInfo: [NSLocalizedDescriptionKey: "该版本未提供 SHA256 校验文件，为安全起见已取消自动更新，请到 GitHub Release 页面手动下载"])
+        }
+        var req = URLRequest(url: csURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        req.setValue("DoubaoAutoCheckIn/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        let sem = DispatchSemaphore(value: 0)
+        var text: String?
+        var fetchErr: Error?
+        let task = URLSession.shared.dataTask(with: req) { data, response, error in
+            defer { sem.signal() }
+            if let error = error { fetchErr = error; return }
+            guard isAllowedDownloadURL(response?.url),
+                  let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let data = data else {
+                fetchErr = NSError(domain: "AutoUpdater", code: 9, userInfo: [NSLocalizedDescriptionKey: "下载校验文件失败，已取消自动更新"])
+                return
+            }
+            text = String(data: data, encoding: .utf8)
+        }
+        task.resume()
+        _ = sem.wait(timeout: .now() + 35)
+        if let err = fetchErr { throw err }
+        guard let text = text else {
+            throw NSError(domain: "AutoUpdater", code: 9, userInfo: [NSLocalizedDescriptionKey: "下载校验文件失败，已取消自动更新"])
+        }
+        var expected: String?
+        for rawLine in text.split(separator: "\n") {
+            let parts = rawLine.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+            if parts.count >= 2, parts[parts.count - 1].trimmingCharacters(in: CharacterSet(charactersIn: "*")).lowercased() == assetName.lowercased() {
+                expected = parts[0].lowercased()
+                break
+            }
+        }
+        guard let expected = expected, expected.count == 64 else {
+            throw NSError(domain: "AutoUpdater", code: 10, userInfo: [NSLocalizedDescriptionKey: "校验文件中未找到该安装包的 SHA256 记录，已取消自动更新，请手动下载"])
+        }
+        let data = try Data(contentsOf: fileURL)
+        let digest = SHA256.hash(data: data)
+        let actual = digest.map { String(format: "%02x", $0) }.joined()
+        guard actual == expected else {
+            throw NSError(domain: "AutoUpdater", code: 11, userInfo: [NSLocalizedDescriptionKey: "SHA256 校验不匹配，下载文件可能已被篡改或损坏，已取消更新"])
+        }
+    }
+
+    static func downloadAndExtractNewApp(downloadURL: String, assetName: String, checksumsURL: String, currentVersion: String) throws -> URL {
         guard let url = URL(string: downloadURL), !downloadURL.isEmpty else {
             throw NSError(domain: "AutoUpdater", code: 1, userInfo: [NSLocalizedDescriptionKey: "该版本未提供 macOS 安装包"])
+        }
+        guard isAllowedDownloadURL(url) else {
+            throw NSError(domain: "AutoUpdater", code: 12, userInfo: [NSLocalizedDescriptionKey: "更新包下载地址不在允许的域名白名单内，已取消更新"])
         }
 
         let fm = FileManager.default
@@ -201,6 +273,7 @@ enum AutoUpdater {
                 return
             }
             guard let tempURL = tempURL,
+                  isAllowedDownloadURL(response?.url),
                   let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode) else {
                 downloadErr = NSError(domain: "AutoUpdater", code: 2, userInfo: [NSLocalizedDescriptionKey: "下载新版本失败"])
@@ -229,6 +302,14 @@ enum AutoUpdater {
         let headData = fh.readData(ofLength: 2)
         guard headData.count == 2, headData[0] == 0x50, headData[1] == 0x4B else {
             throw NSError(domain: "AutoUpdater", code: 4, userInfo: [NSLocalizedDescriptionKey: "下载文件不是有效的 ZIP 压缩包"])
+        }
+
+        // SHA256 integrity check against checksums.txt from the same Release.
+        do {
+            try verifySHA256(fileURL: zipURL, assetName: assetName, checksumsURL: checksumsURL, currentVersion: currentVersion)
+        } catch {
+            try? fm.removeItem(at: zipURL)
+            throw error
         }
 
         // Extract using ditto (preserves macOS bundle metadata & symlinks)

@@ -881,7 +881,7 @@ namespace DailyCheckIn
                     ShowTrayInfo("发现新版本 v" + res.LatestVersion + "，正在后台下载并自动更新...", ToolTipIcon.Info);
 
                     if (manual) SetUpdateButtonState(false, "下载中...");
-                    string newExePath = AutoUpdater.DownloadNewExe(res.DownloadUrl, StorageManager.AppVersion);
+                    string newExePath = AutoUpdater.DownloadNewExe(res.DownloadUrl, res.AssetName, res.ChecksumsUrl, StorageManager.AppVersion);
                     AppendLogSafe("✅ 新版本下载并校验通过，准备覆盖旧版本并自动重启...");
 
                     // If a check-in run is currently active, wait for it to finish before restarting

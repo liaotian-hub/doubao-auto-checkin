@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Security.Cryptography;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Text;
@@ -35,6 +36,7 @@ namespace DailyCheckIn
         public string LatestVersion { get; set; }
         public string DownloadUrl { get; set; }
         public string AssetName { get; set; }
+        public string ChecksumsUrl { get; set; }
         public string ReleaseUrl { get; set; }
         public string ErrorMessage { get; set; }
     }
@@ -148,8 +150,17 @@ namespace DailyCheckIn
 
                 string downloadUrl = "";
                 string assetName = "";
+                string checksumsUrl = "";
                 if (dto.Assets != null)
                 {
+                    foreach (var asset in dto.Assets)
+                    {
+                        if (asset != null && string.Equals(asset.Name, "checksums.txt", StringComparison.OrdinalIgnoreCase))
+                        {
+                            checksumsUrl = asset.BrowserDownloadUrl;
+                            break;
+                        }
+                    }
                     foreach (var asset in dto.Assets)
                     {
                         if (asset == null || string.IsNullOrEmpty(asset.Name)) continue;
@@ -182,6 +193,7 @@ namespace DailyCheckIn
                     LatestVersion = latestVer,
                     DownloadUrl = downloadUrl,
                     AssetName = assetName,
+                    ChecksumsUrl = checksumsUrl,
                     ReleaseUrl = dto.HtmlUrl ?? ""
                 };
             }
@@ -228,6 +240,7 @@ namespace DailyCheckIn
                 string latestVer = tag.TrimStart('v', 'V');
                 string assetName = "DoubaoAutoCheckIn-v" + latestVer + "-win-x64.exe";
                 string downloadUrl = string.Format("https://github.com/{0}/releases/download/{1}/{2}", RepoSlug, tag, assetName);
+                string checksumsUrl = string.Format("https://github.com/{0}/releases/download/{1}/checksums.txt", RepoSlug, tag);
 
                 return new UpdateCheckResult
                 {
@@ -236,6 +249,7 @@ namespace DailyCheckIn
                     LatestVersion = latestVer,
                     DownloadUrl = downloadUrl,
                     AssetName = assetName,
+                    ChecksumsUrl = checksumsUrl,
                     ReleaseUrl = location
                 };
             }
@@ -249,10 +263,96 @@ namespace DailyCheckIn
             }
         }
 
-        public static string DownloadNewExe(string downloadUrl, string currentVersion)
+        // Only these hosts may serve update downloads / checksums.
+        private static readonly string[] AllowedDownloadHosts =
+        {
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com"
+        };
+
+        private static void EnsureAllowedDownloadUrl(string url, string what)
+        {
+            Uri uri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri)
+                || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                || Array.IndexOf(AllowedDownloadHosts, uri.Host.ToLowerInvariant()) < 0)
+            {
+                throw new InvalidOperationException(what + "下载地址不在允许的域名白名单内，已取消更新");
+            }
+        }
+
+        private static string DownloadText(string url, string currentVersion)
+        {
+            EnsureAllowedDownloadUrl(url, "校验文件");
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "GET";
+            req.UserAgent = "DoubaoAutoCheckIn/" + currentVersion;
+            req.AllowAutoRedirect = true;
+            req.Timeout = 30000;
+            req.ReadWriteTimeout = 30000;
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            {
+                // Final URL after redirects must also be whitelisted.
+                EnsureAllowedDownloadUrl(resp.ResponseUri.AbsoluteUri, "校验文件");
+                using (var stream = resp.GetResponseStream())
+                using (var reader = new StreamReader(stream, Encoding.UTF8))
+                {
+                    return reader.ReadToEnd();
+                }
+            }
+        }
+
+        private static string ComputeSha256Hex(string path)
+        {
+            using (var sha = SHA256.Create())
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                var sb = new StringBuilder(hash.Length * 2);
+                foreach (byte b in hash) sb.Append(b.ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        // checksums.txt format: one "<sha256>  <filename>" per line (sha256sum style).
+        private static void VerifySha256(string filePath, string assetName, string checksumsUrl, string currentVersion)
+        {
+            if (string.IsNullOrWhiteSpace(checksumsUrl) || string.IsNullOrWhiteSpace(assetName))
+            {
+                throw new InvalidOperationException("该版本未提供 SHA256 校验文件，为安全起见已取消自动更新，请到 GitHub Release 页面手动下载");
+            }
+
+            string expected = null;
+            string text = DownloadText(checksumsUrl, currentVersion);
+            foreach (string rawLine in text.Split('\n'))
+            {
+                string line = rawLine.Trim();
+                if (line.Length == 0) continue;
+                string[] parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2 && string.Equals(parts[parts.Length - 1].TrimStart('*'), assetName, StringComparison.OrdinalIgnoreCase))
+                {
+                    expected = parts[0].Trim().ToLowerInvariant();
+                    break;
+                }
+            }
+            if (string.IsNullOrEmpty(expected) || expected.Length != 64)
+            {
+                throw new InvalidOperationException("校验文件中未找到该安装包的 SHA256 记录，已取消自动更新，请手动下载");
+            }
+
+            string actual = ComputeSha256Hex(filePath);
+            if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("SHA256 校验不匹配，下载文件可能已被篡改或损坏，已取消更新");
+            }
+        }
+
+        public static string DownloadNewExe(string downloadUrl, string assetName, string checksumsUrl, string currentVersion)
         {
             if (string.IsNullOrWhiteSpace(downloadUrl))
                 throw new InvalidOperationException("该版本未提供 Windows 单文件 (.exe) 下载附件");
+            EnsureAllowedDownloadUrl(downloadUrl, "更新包");
 
             string targetPath = Path.Combine(UpdateDir, "DoubaoAutoCheckIn_new.exe");
             if (File.Exists(targetPath))
@@ -268,10 +368,14 @@ namespace DailyCheckIn
             req.ReadWriteTimeout = 90000;
 
             using (var resp = (HttpWebResponse)req.GetResponse())
-            using (var netStream = resp.GetResponseStream())
-            using (var fs = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                netStream.CopyTo(fs);
+                // Final URL after redirects must also be whitelisted.
+                EnsureAllowedDownloadUrl(resp.ResponseUri.AbsoluteUri, "更新包");
+                using (var netStream = resp.GetResponseStream())
+                using (var fs = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    netStream.CopyTo(fs);
+                }
             }
 
             // Integrity check: verify file size > 20KB and valid PE header ("MZ")
@@ -291,6 +395,17 @@ namespace DailyCheckIn
             {
                 try { File.Delete(targetPath); } catch { }
                 throw new InvalidOperationException("下载的文件不是有效的 Windows 可执行程序，已取消覆盖");
+            }
+
+            // SHA256 integrity check against checksums.txt from the same Release.
+            try
+            {
+                VerifySha256(targetPath, assetName, checksumsUrl, currentVersion);
+            }
+            catch
+            {
+                try { File.Delete(targetPath); } catch { }
+                throw;
             }
 
             return targetPath;
