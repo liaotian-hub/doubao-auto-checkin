@@ -47,6 +47,21 @@ namespace DailyCheckIn
         public bool UiReady { get; set; }
     }
 
+    public enum IncentivePageStatus
+    {
+        NotLoaded,
+        AlreadySignedIn,
+        NeedsCheckIn
+    }
+
+    public class IncentiveCheckResult
+    {
+        public IncentivePageStatus Status { get; set; }
+        public AutomationElement SignButton { get; set; }
+        public Point SignButtonPoint { get; set; }
+        public string Detail { get; set; }
+    }
+
     public static class RecognitionEngine
     {
         private static OcrEngine _ocrEngine;
@@ -209,6 +224,255 @@ namespace DailyCheckIn
                         }
                     }
                     cur = TreeWalker.ControlViewWalker.GetParent(cur);
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>
+        /// Checks if the "免费用豆包工作" tab/document is already open and reads the authoritative
+        /// server-backed status of the "每日签到" task row directly from UIA DOM.
+        /// </summary>
+        public static IncentiveCheckResult InspectIncentivePage(IntPtr hWnd)
+        {
+            try
+            {
+                var root = AutomationElement.FromHandle(hWnd);
+                if (root == null) return new IncentiveCheckResult { Status = IncentivePageStatus.NotLoaded };
+
+                var all = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+                if (all == null || all.Count == 0)
+                    return new IncentiveCheckResult { Status = IncentivePageStatus.NotLoaded };
+
+                AutomationElement dailySignLabel = null;
+                System.Windows.Rect dailyRect = System.Windows.Rect.Empty;
+                bool sawIncentiveDoc = false;
+
+                int limit = Math.Min(all.Count, 1200);
+                var buttons = new List<Tuple<AutomationElement, string, bool, System.Windows.Rect>>();
+
+                for (int i = 0; i < limit; i++)
+                {
+                    AutomationElement el = null;
+                    try { el = all[i]; } catch { continue; }
+                    if (el == null) continue;
+
+                    string name = "";
+                    ControlType ct = null;
+                    System.Windows.Rect rect = System.Windows.Rect.Empty;
+                    bool enabled = true;
+                    try
+                    {
+                        name = CleanText(el.Current.Name);
+                        ct = el.Current.ControlType;
+                        rect = el.Current.BoundingRectangle;
+                        enabled = el.Current.IsEnabled;
+                    }
+                    catch { continue; }
+
+                    if (string.IsNullOrEmpty(name)) continue;
+
+                    if (name.Contains("免费用豆包工作") || name.Contains("做任务领额度") || name.Contains("累计获得额度"))
+                    {
+                        sawIncentiveDoc = true;
+                    }
+
+                    if (name == "每日签到" && ct == ControlType.Text && !rect.IsEmpty)
+                    {
+                        dailySignLabel = el;
+                        dailyRect = rect;
+                    }
+
+                    if (ct == ControlType.Button && !rect.IsEmpty && rect.Width > 10 && rect.Height > 10)
+                    {
+                        buttons.Add(Tuple.Create(el, name, enabled, rect));
+                    }
+                }
+
+                if (dailySignLabel == null)
+                {
+                    return new IncentiveCheckResult
+                    {
+                        Status = IncentivePageStatus.NotLoaded,
+                        Detail = sawIncentiveDoc ? "任务页已打开，等待「每日签到」条目加载..." : "尚未打开「免费用豆包工作」页面"
+                    };
+                }
+
+                // Inspect buttons on the exact same horizontal row as "每日签到" (to its right, within +-55px Y)
+                foreach (var b in buttons)
+                {
+                    var r = b.Item4;
+                    double dy = Math.Abs((r.Top + r.Height / 2.0) - (dailyRect.Top + dailyRect.Height / 2.0));
+                    if (dy <= 55 && r.Left > dailyRect.Left + 80)
+                    {
+                        string btnName = b.Item2;
+                        bool isEnabled = b.Item3;
+                        if (IsDoubaoAlreadySignedText(btnName) || btnName.Contains("已完成") || !isEnabled)
+                        {
+                            return new IncentiveCheckResult
+                            {
+                                Status = IncentivePageStatus.AlreadySignedIn,
+                                Detail = "官方任务页确认「每日签到」状态为[" + btnName + "]"
+                            };
+                        }
+                        if (btnName.Contains("签到") || btnName.Contains("领") || btnName.Contains("去完成"))
+                        {
+                            return new IncentiveCheckResult
+                            {
+                                Status = IncentivePageStatus.NeedsCheckIn,
+                                SignButton = b.Item1,
+                                SignButtonPoint = new Point((int)Math.Round(r.Left + r.Width / 2.0), (int)Math.Round(r.Top + r.Height / 2.0)),
+                                Detail = "官方任务页发现可点击按钮[" + btnName + "]"
+                            };
+                        }
+                    }
+                }
+
+                // Verified on real Doubao DOM: when "每日签到" is completed today, Doubao renders
+                // [Text] "每日签到" + [Text] "+200 额度" with NO actionable button on that row.
+                return new IncentiveCheckResult
+                {
+                    Status = IncentivePageStatus.AlreadySignedIn,
+                    Detail = "官方「免费用豆包工作」任务页确认：今日「每日签到」已完成"
+                };
+            }
+            catch
+            {
+                return new IncentiveCheckResult { Status = IncentivePageStatus.NotLoaded };
+            }
+        }
+
+        /// <summary>
+        /// Locates the bottom-left user profile button (next to the Settings gear, independent of user nickname).
+        /// </summary>
+        public static AutomationElement FindBottomLeftProfileButton(IntPtr hWnd, NativeWin32.RECT winRect, out Point centerPoint)
+        {
+            centerPoint = Point.Empty;
+            try
+            {
+                var root = AutomationElement.FromHandle(hWnd);
+                if (root == null) return null;
+
+                var cond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
+                var buttons = root.FindAll(TreeScope.Descendants, cond);
+                if (buttons == null) return null;
+
+                AutomationElement best = null;
+                double bestScore = -1;
+
+                int limit = Math.Min(buttons.Count, 350);
+                for (int i = 0; i < limit; i++)
+                {
+                    AutomationElement el = null;
+                    try { el = buttons[i]; } catch { continue; }
+                    if (el == null) continue;
+
+                    string name = "";
+                    System.Windows.Rect r;
+                    try
+                    {
+                        name = CleanText(el.Current.Name);
+                        r = el.Current.BoundingRectangle;
+                    }
+                    catch { continue; }
+
+                    if (r.IsEmpty || r.Width < 90 || r.Height < 28 || r.Height > 85) continue;
+                    // Must sit at the very bottom-left of the Doubao window
+                    if (r.Left < winRect.Left - 5 || r.Left > winRect.Left + 260) continue;
+                    if (r.Bottom < winRect.Bottom - 95 || r.Top > winRect.Bottom) continue;
+                    if (name == "设置" || IsDoubaoButtonText(name)) continue;
+
+                    double score = r.Top + (name.Contains("免费体验") || name.Contains("会员") || name.Contains("专业版") ? 1000 : 0);
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        best = el;
+                        centerPoint = new Point((int)Math.Round(r.Left + r.Width / 2.0), (int)Math.Round(r.Top + r.Height / 2.0));
+                    }
+                }
+                return best;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Searches the main Doubao window and any visible popup windows owned by Doubao for a menu item by text.
+        /// </summary>
+        public static AutomationElement FindMenuItemInDoubao(IntPtr mainHwnd, string[] keywords, out Point centerPoint)
+        {
+            centerPoint = Point.Empty;
+            var candidateHwnds = NativeWin32.FindVisibleWindowsOfSameProcessName("Doubao", mainHwnd);
+            foreach (var h in candidateHwnds)
+            {
+                try
+                {
+                    var root = AutomationElement.FromHandle(h);
+                    if (root == null) continue;
+                    var all = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+                    if (all == null) continue;
+
+                    int limit = Math.Min(all.Count, 500);
+                    for (int i = 0; i < limit; i++)
+                    {
+                        AutomationElement el = null;
+                        try { el = all[i]; } catch { continue; }
+                        if (el == null) continue;
+
+                        string name = "";
+                        System.Windows.Rect r;
+                        try
+                        {
+                            name = CleanText(el.Current.Name);
+                            if (string.IsNullOrEmpty(name)) continue;
+                            r = el.Current.BoundingRectangle;
+                        }
+                        catch { continue; }
+
+                        if (r.IsEmpty || r.Width < 20 || r.Height < 12) continue;
+                        if (name.Contains("关闭标签页")) continue;
+
+                        foreach (var kw in keywords)
+                        {
+                            if (name == kw || (name.Contains(kw) && name.Length <= kw.Length + 6))
+                            {
+                                centerPoint = new Point((int)Math.Round(r.Left + r.Width / 2.0), (int)Math.Round(r.Top + r.Height / 2.0));
+                                return el;
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Closes the temporary "免费用豆包工作" tab cleanly via its UIA close button.
+        /// </summary>
+        public static bool CloseIncentiveTab(IntPtr hWnd)
+        {
+            try
+            {
+                var root = AutomationElement.FromHandle(hWnd);
+                if (root == null) return false;
+                var cond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
+                var buttons = root.FindAll(TreeScope.Descendants, cond);
+                if (buttons == null) return false;
+
+                int limit = Math.Min(buttons.Count, 400);
+                for (int i = 0; i < limit; i++)
+                {
+                    AutomationElement el = null;
+                    try { el = buttons[i]; } catch { continue; }
+                    if (el == null) continue;
+
+                    string name = "";
+                    try { name = CleanText(el.Current.Name); } catch { continue; }
+                    if (name.Contains("关闭标签页") && (name.Contains("免费用豆包") || name.Contains("豆包工作")))
+                    {
+                        return TryInvokeUiaElement(el);
+                    }
                 }
             }
             catch { }

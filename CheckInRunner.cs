@@ -50,7 +50,8 @@ namespace DailyCheckIn
 
             // 1. Launch or wake up Doubao
             IntPtr hWnd = NativeWin32.FindMainWindowByProcessName("Doubao");
-            if (hWnd == IntPtr.Zero)
+            bool wasAlreadyRunning = (hWnd != IntPtr.Zero);
+            if (!wasAlreadyRunning)
             {
                 Log("正在启动豆包：" + exePath);
                 try
@@ -112,17 +113,17 @@ namespace DailyCheckIn
             }
 
             NativeWin32.BringToFront(hWnd);
-            Log("豆包窗口已就绪，自适应等待页面渲染与左下角签到卡片弹出...");
-            SleepCancellable(2000, token);
+            Log(wasAlreadyRunning
+                ? "豆包窗口已就绪（热启动），快速扫描左下角签到卡片..."
+                : "豆包窗口已就绪，自适应等待页面渲染与左下角签到卡片弹出...");
+            SleepCancellable(wasAlreadyRunning ? 1000 : 2000, token);
 
             // 3. Adaptive progressive-backoff polling for bottom-left sign-in card
-            // - If page is still white/loading (UiReady == false): wait patiently up to WaitSeconds (default 90s)
-            // - Once sidebar/UI is rendered (UiReady == true): grant an extra 25s grace window for async card popup
-            // - Progressive polling interval (1.2s -> 2.2s -> 3.5s) keeps CPU usage minimal on low-spec PCs
-            // - IMPORTANT: Never force-reopen Doubao inside the loop; respect user closing/minimizing immediately
+            // - Cold start: wait patiently up to WaitSeconds (90s); once UI is ready, allow 12s for card popup, then verify via official task page!
+            // - Warm start (Doubao already running): fast 4s scan, then immediately verify authoritative status via "免费用豆包工作" page!
             var postAction = (PostActionMode)config.PostAction;
             int maxWaitSeconds = Math.Max(30, config.WaitSeconds);
-            const double cardGraceAfterUiReadySeconds = 25.0;
+            double cardGraceAfterUiReadySeconds = wasAlreadyRunning ? 4.0 : 12.0;
             var scanSw = Stopwatch.StartNew();
             Stopwatch uiReadySw = null;
             int scanCount = 0;
@@ -150,7 +151,8 @@ namespace DailyCheckIn
                 if (det.UiReady && uiReadySw == null)
                 {
                     uiReadySw = Stopwatch.StartNew();
-                    Log("📄 检测到豆包主界面已渲染完成，继续等待左下角签到卡片弹出（最多再等 25 秒）...");
+                    Log(string.Format("📄 豆包主界面已就绪，等待左下角签到卡片（最多 {0:F0} 秒，未见卡片将自动进入官方任务页核验真实状态）...",
+                        cardGraceAfterUiReadySeconds));
                 }
 
                 if (det.Outcome == DetectionOutcome.AlreadySignedIn)
@@ -273,7 +275,9 @@ namespace DailyCheckIn
                 {
                     if (uiReadySw != null && uiReadySw.Elapsed.TotalSeconds >= cardGraceAfterUiReadySeconds)
                     {
-                        Log("ℹ️ 豆包主界面已加载超过 25 秒仍未出现签到卡片，提前结束本轮扫描（可能今日已签或未登录）。");
+                        Log("🔍 左下角未弹出签到卡片，正在自动打开「免费用豆包工作」核验官方真实签到状态...");
+                        var verified = VerifyOrCheckInViaIncentivePage(hWnd, state, today, postAction, token);
+                        if (verified != null) return verified;
                         break;
                     }
                     if (scanCount == 1 || scanCount % 4 == 0)
@@ -289,10 +293,135 @@ namespace DailyCheckIn
                 SleepCancellable(sleepMs, token);
             }
 
-            string timeoutMsg = "等待超时未见签到卡片（可能今日已签或尚未登录）";
+            // Final fallback: if UI became ready near timeout, still check official task page once
+            if (!token.IsCancellationRequested && NativeWin32.IsDesktopUnlocked())
+            {
+                NativeWin32.RECT finalRect;
+                if (NativeWin32.IsWindowReadyForAction(hWnd, out finalRect))
+                {
+                    var verified = VerifyOrCheckInViaIncentivePage(hWnd, state, today, postAction, token);
+                    if (verified != null) return verified;
+                }
+            }
+
+            string timeoutMsg = "等待超时未见签到卡片（可能尚未登录或活动入口变更）";
             Log("ℹ️ " + timeoutMsg);
             SaveOutcome(state, today, CheckResultStatus.NotFoundOrMaybeDone, timeoutMsg);
             return new CheckResult { Status = CheckResultStatus.NotFoundOrMaybeDone, Message = timeoutMsg };
+        }
+
+        private CheckResult VerifyOrCheckInViaIncentivePage(
+            IntPtr hWnd, CheckInState state, string today, PostActionMode postAction, CancellationToken token)
+        {
+            if (token.IsCancellationRequested || !NativeWin32.IsDesktopUnlocked()) return null;
+
+            NativeWin32.RECT winRect;
+            if (!NativeWin32.IsWindowReadyForAction(hWnd, out winRect)) return null;
+
+            bool openedByUs = false;
+            var inspect = RecognitionEngine.InspectIncentivePage(hWnd);
+
+            if (inspect.Status == IncentivePageStatus.NotLoaded)
+            {
+                // Step 1: Click bottom-left user profile button to open the menu
+                Point profilePt;
+                var profileBtn = RecognitionEngine.FindBottomLeftProfileButton(hWnd, winRect, out profilePt);
+                if (profileBtn == null)
+                {
+                    Log("ℹ️ 未找到左下角头像按钮，无法打开官方任务页核验。");
+                    return null;
+                }
+
+                if (!RecognitionEngine.TryInvokeUiaElement(profileBtn))
+                {
+                    string failReason;
+                    NativeWin32.TryClick(hWnd, profilePt, token, out failReason);
+                }
+                SleepCancellable(900, token);
+
+                // Step 2: Click "免费用豆包工作" in the popped-up menu
+                Point menuPt;
+                var menuItem = RecognitionEngine.FindMenuItemInDoubao(
+                    hWnd, new[] { "免费用豆包工作", "免费用豆包", "免费领额度" }, out menuPt);
+                if (menuItem == null)
+                {
+                    Log("ℹ️ 展开菜单中未找到「免费用豆包工作」入口（可能未登录或无活动入口）。");
+                    // Dismiss menu by clicking profile button again or leave cleanly
+                    return null;
+                }
+
+                Log("📋 已找到入口「免费用豆包工作」，正在打开核验今日签到状态...");
+                if (!RecognitionEngine.TryInvokeUiaElement(menuItem))
+                {
+                    string failReason;
+                    NativeWin32.TryClick(hWnd, menuPt, token, out failReason);
+                }
+                openedByUs = true;
+
+                // Step 3: Wait up to 12s for the official incentive page to render the "每日签到" row
+                var loadSw = Stopwatch.StartNew();
+                while (loadSw.Elapsed.TotalSeconds < 12 && !token.IsCancellationRequested)
+                {
+                    SleepCancellable(1000, token);
+                    if (!NativeWin32.IsWindowReadyForAction(hWnd, out winRect))
+                    {
+                        return new CheckResult { Status = CheckResultStatus.UserDismissed, Message = "已手动关闭豆包，今日暂停自动打扰" };
+                    }
+                    inspect = RecognitionEngine.InspectIncentivePage(hWnd);
+                    if (inspect.Status != IncentivePageStatus.NotLoaded) break;
+                }
+            }
+
+            if (inspect.Status == IncentivePageStatus.AlreadySignedIn)
+            {
+                Log("✅ " + inspect.Detail);
+                if (openedByUs)
+                {
+                    RecognitionEngine.CloseIncentiveTab(hWnd);
+                    SleepCancellable(400, token);
+                }
+                SaveOutcome(state, today, CheckResultStatus.AlreadyDone, "今日已签到（官方任务页核验确认）");
+                FinishWindow(hWnd, postAction);
+                return new CheckResult { Status = CheckResultStatus.AlreadyDone, Message = "今日已签到（官方任务页核验确认）" };
+            }
+
+            if (inspect.Status == IncentivePageStatus.NeedsCheckIn)
+            {
+                Log("🎯 " + inspect.Detail + "，正在通过官方任务页直接补签...");
+                bool triggered = RecognitionEngine.TryInvokeUiaElement(inspect.SignButton);
+                if (!triggered && !inspect.SignButtonPoint.IsEmpty)
+                {
+                    string failReason;
+                    triggered = NativeWin32.TryClick(hWnd, inspect.SignButtonPoint, token, out failReason);
+                }
+
+                if (triggered)
+                {
+                    for (int i = 0; i < 3; i++)
+                    {
+                        SleepCancellable(1400, token);
+                        var recheck = RecognitionEngine.InspectIncentivePage(hWnd);
+                        if (recheck.Status == IncentivePageStatus.AlreadySignedIn)
+                        {
+                            Log("✅ 官方任务页补签成功！（" + recheck.Detail + "）");
+                            if (openedByUs)
+                            {
+                                RecognitionEngine.CloseIncentiveTab(hWnd);
+                                SleepCancellable(400, token);
+                            }
+                            SaveOutcome(state, today, CheckResultStatus.Success, "任务页补签成功");
+                            FinishWindow(hWnd, postAction);
+                            return new CheckResult { Status = CheckResultStatus.Success, Message = "任务页补签成功" };
+                        }
+                    }
+                }
+
+                if (openedByUs) RecognitionEngine.CloseIncentiveTab(hWnd);
+                return Pending(state, today, "已在官方任务页尝试补签，请抽空确认");
+            }
+
+            if (openedByUs) RecognitionEngine.CloseIncentiveTab(hWnd);
+            return null;
         }
 
         private CheckResult Pending(CheckInState state, string today, string message)

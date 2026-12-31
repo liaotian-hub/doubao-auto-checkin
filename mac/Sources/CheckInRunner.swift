@@ -56,7 +56,8 @@ final class CheckInRunner {
         }
 
         // 1. Launch or wake Doubao
-        log("正在启动/唤起豆包：\(appPath)")
+        let wasAlreadyRunning = (MacAutomation.findRunningDoubao(appPath: appPath) != nil)
+        log(wasAlreadyRunning ? "检测到豆包已在运行，正在唤起主窗口..." : "正在启动豆包：\(appPath)")
         if !MacAutomation.launchOrActivateDoubao(appPath: appPath) {
             let msg = "启动豆包失败，请检查应用路径是否正确"
             log("❌ \(msg)")
@@ -98,16 +99,17 @@ final class CheckInRunner {
         }
 
         MacAutomation.bringToFront(app: app)
-        log("豆包窗口已就绪，自适应等待页面渲染与左下角签到卡片弹出...")
-        sleepCancellable(2.0)
+        log(wasAlreadyRunning
+            ? "豆包窗口已就绪（热启动），快速扫描左下角签到卡片..."
+            : "豆包窗口已就绪，自适应等待页面渲染与左下角签到卡片弹出...")
+        sleepCancellable(wasAlreadyRunning ? 1.0 : 2.0)
 
         // 3. Adaptive progressive-backoff polling for sign-in card
-        // - If page is still loading (uiReady == false): wait patiently up to WaitSeconds (default 90s)
-        // - Once sidebar/UI is rendered (uiReady == true): grant extra 25s grace window for async card popup
-        // - Progressive interval (1.2s -> 2.2s -> 3.5s) minimizes CPU load on slower machines
+        // - Warm start: fast 4s scan, then immediately verify authoritative status via "免费用豆包工作" page
+        // - Cold start: wait up to WaitSeconds (90s); once UI is ready, allow 12s for card popup then verify via task page
         let postAction = PostActionMode(rawValue: config.postAction) ?? .hideApp
         let maxWaitSeconds = Double(max(30, config.waitSeconds))
-        let cardGraceAfterUiReadySeconds: Double = 25.0
+        let cardGraceAfterUiReadySeconds: Double = wasAlreadyRunning ? 4.0 : 12.0
         let scanStart = Date()
         var uiReadyTime: Date?
         var scanCount = 0
@@ -139,7 +141,7 @@ final class CheckInRunner {
 
             if det.uiReady && uiReadyTime == nil {
                 uiReadyTime = Date()
-                log("📄 检测到豆包主界面已渲染完成，继续等待左下角签到卡片弹出（最多再等 25 秒）...")
+                log("📄 豆包主界面已就绪，等待左下角签到卡片（最多 \(Int(cardGraceAfterUiReadySeconds)) 秒，未见卡片将自动进入官方任务页核验真实状态）...")
             }
 
             if det.outcome == .alreadySignedIn {
@@ -233,7 +235,10 @@ final class CheckInRunner {
                 return pending(&state, today, "已点击，但按钮仍在，请在豆包内确认")
             } else {
                 if let readyAt = uiReadyTime, Date().timeIntervalSince(readyAt) >= cardGraceAfterUiReadySeconds {
-                    log("ℹ️ 豆包主界面已加载超过 25 秒仍未出现签到卡片，提前结束本轮扫描（可能今日已签或未登录）。")
+                    log("🔍 左下角未弹出签到卡片，正在自动打开「免费用豆包工作」核验官方真实签到状态...")
+                    if let verified = verifyOrCheckInViaIncentivePage(app: app, win: win, state: &state, today: today, postAction: postAction) {
+                        return verified
+                    }
                     break
                 }
                 if scanCount == 1 || scanCount % 4 == 0 {
@@ -247,10 +252,103 @@ final class CheckInRunner {
             sleepCancellable(interval)
         }
 
-        let timeoutMsg = "等待超时未见签到卡片（可能今日已签、未登录或未授屏幕录制权限）"
+        if !cancelRequested && !MacAutomation.isScreenLocked() && !app.isHidden && !app.isTerminated {
+            if let curWin = MacAutomation.findMainWindow(for: app.processIdentifier),
+               let verified = verifyOrCheckInViaIncentivePage(app: app, win: curWin, state: &state, today: today, postAction: postAction) {
+                return verified
+            }
+        }
+
+        let timeoutMsg = "等待超时未见签到卡片（可能尚未登录、未授屏幕录制权限或活动入口变更）"
         log("ℹ️ \(timeoutMsg)")
         saveOutcome(&state, today: today, status: .notFoundOrMaybeDone, message: timeoutMsg)
         return CheckResult(status: .notFoundOrMaybeDone, message: timeoutMsg)
+    }
+
+    private func verifyOrCheckInViaIncentivePage(
+        app: NSRunningApplication,
+        win: TargetWindowInfo,
+        state: inout CheckInState,
+        today: String,
+        postAction: PostActionMode
+    ) -> CheckResult? {
+        if cancelRequested || MacAutomation.isScreenLocked() || app.isHidden || app.isTerminated { return nil }
+        let pid = app.processIdentifier
+        var openedByUs = false
+        var inspect = RecognitionEngine.inspectIncentivePage(pid: pid)
+
+        if inspect.status == .notLoaded {
+            guard let (profileEl, profilePt) = RecognitionEngine.findBottomLeftProfileButton(pid: pid, winRect: win.bounds) else {
+                log("ℹ️ 未找到左下角头像按钮，无法打开官方任务页核验。")
+                return nil
+            }
+            if !RecognitionEngine.tryPressAxElement(profileEl) {
+                _ = MacAutomation.tryClick(profilePt, app: app, in: win, cancelled: { self.cancelRequested })
+            }
+            sleepCancellable(0.9)
+
+            guard let (menuEl, menuPt) = RecognitionEngine.findMenuItemInDoubao(
+                pid: pid, keywords: ["免费用豆包工作", "免费用豆包", "免费领额度"]) else {
+                log("ℹ️ 展开菜单中未找到「免费用豆包工作」入口（可能未登录或无活动入口）。")
+                return nil
+            }
+
+            log("📋 已找到入口「免费用豆包工作」，正在打开核验今日签到状态...")
+            if !RecognitionEngine.tryPressAxElement(menuEl) {
+                _ = MacAutomation.tryClick(menuPt, app: app, in: win, cancelled: { self.cancelRequested })
+            }
+            openedByUs = true
+
+            let loadStart = Date()
+            while Date().timeIntervalSince(loadStart) < 12 && !cancelRequested {
+                sleepCancellable(1.0)
+                if app.isHidden || app.isTerminated || MacAutomation.findMainWindow(for: pid) == nil {
+                    return CheckResult(status: .userDismissed, message: "已手动关闭豆包，今日暂停自动打扰")
+                }
+                inspect = RecognitionEngine.inspectIncentivePage(pid: pid)
+                if inspect.status != .notLoaded { break }
+            }
+        }
+
+        if inspect.status == .alreadySignedIn {
+            log("✅ \(inspect.detail)")
+            if openedByUs {
+                RecognitionEngine.closeIncentiveTab(pid: pid)
+                sleepCancellable(0.4)
+            }
+            saveOutcome(&state, today: today, status: .alreadyDone, message: "今日已签到（官方任务页核验确认）")
+            finishWindow(app: app, mode: postAction)
+            return CheckResult(status: .alreadyDone, message: "今日已签到（官方任务页核验确认）")
+        }
+
+        if inspect.status == .needsCheckIn {
+            log("🎯 \(inspect.detail)，正在通过官方任务页直接补签...")
+            var triggered = RecognitionEngine.tryPressAxElement(inspect.signButton)
+            if !triggered && inspect.signButtonPoint != .zero {
+                triggered = MacAutomation.tryClick(inspect.signButtonPoint, app: app, in: win, cancelled: { self.cancelRequested })
+            }
+            if triggered {
+                for _ in 0..<3 {
+                    sleepCancellable(1.4)
+                    let recheck = RecognitionEngine.inspectIncentivePage(pid: pid)
+                    if recheck.status == .alreadySignedIn {
+                        log("✅ 官方任务页补签成功！（\(recheck.detail)）")
+                        if openedByUs {
+                            RecognitionEngine.closeIncentiveTab(pid: pid)
+                            sleepCancellable(0.4)
+                        }
+                        saveOutcome(&state, today: today, status: .success, message: "任务页补签成功")
+                        finishWindow(app: app, mode: postAction)
+                        return CheckResult(status: .success, message: "任务页补签成功")
+                    }
+                }
+            }
+            if openedByUs { RecognitionEngine.closeIncentiveTab(pid: pid) }
+            return pending(&state, today, "已在官方任务页尝试补签，请抽空确认")
+        }
+
+        if openedByUs { RecognitionEngine.closeIncentiveTab(pid: pid) }
+        return nil
     }
 
     private func pending(_ state: inout CheckInState, _ today: String, _ message: String) -> CheckResult {

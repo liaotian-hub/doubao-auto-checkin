@@ -255,6 +255,39 @@ namespace DailyCheckIn
             return bestHwnd;
         }
 
+        public static List<IntPtr> FindVisibleWindowsOfSameProcessName(string processNameNoExt, IntPtr primaryHwnd)
+        {
+            var result = new List<IntPtr>();
+            var pids = new HashSet<uint>();
+            try
+            {
+                foreach (var p in Process.GetProcessesByName(processNameNoExt))
+                {
+                    pids.Add((uint)p.Id);
+                    p.Dispose();
+                }
+            }
+            catch { }
+
+            // Put popup/secondary windows first (menus often live in separate top-level popup HWNDs), then primaryHwnd
+            EnumWindows((hWnd, lParam) =>
+            {
+                if (hWnd == primaryHwnd) return true;
+                uint pid;
+                GetWindowThreadProcessId(hWnd, out pid);
+                if (!pids.Contains(pid) || !IsWindowVisible(hWnd)) return true;
+                RECT rc;
+                if (GetWindowBounds(hWnd, out rc) && rc.Width >= 80 && rc.Height >= 60)
+                {
+                    result.Add(hWnd);
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            if (primaryHwnd != IntPtr.Zero) result.Add(primaryHwnd);
+            return result;
+        }
+
         public static bool GetWindowBounds(IntPtr hWnd, out RECT rect)
         {
             try

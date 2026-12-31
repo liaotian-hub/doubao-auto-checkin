@@ -33,6 +33,26 @@ private struct OcrTextHit {
     let screenCenter: CGPoint
 }
 
+enum IncentivePageStatus {
+    case notLoaded
+    case alreadySignedIn
+    case needsCheckIn
+}
+
+struct IncentiveCheckResult {
+    let status: IncentivePageStatus
+    let signButton: AXUIElement?
+    let signButtonPoint: CGPoint
+    let detail: String
+
+    init(status: IncentivePageStatus, signButton: AXUIElement? = nil, signButtonPoint: CGPoint = .zero, detail: String = "") {
+        self.status = status
+        self.signButton = signButton
+        self.signButtonPoint = signButtonPoint
+        self.detail = detail
+    }
+}
+
 enum RecognitionEngine {
     static func computeBottomLeftRoi(_ winRect: CGRect) -> CGRect {
         let roiW = min(winRect.width, max(420, winRect.width * 0.44))
@@ -171,6 +191,221 @@ enum RecognitionEngine {
             }
         }
         return false
+    }
+
+    static func inspectIncentivePage(pid: pid_t) -> IncentiveCheckResult {
+        guard Permissions.isAccessibilityTrusted(prompt: false) else {
+            return IncentiveCheckResult(status: .notLoaded)
+        }
+        let appEl = AXUIElementCreateApplication(pid)
+        var winVal: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appEl, kAXMainWindowAttribute as CFString, &winVal) == .success,
+              let winObj = winVal else {
+            return IncentiveCheckResult(status: .notLoaded)
+        }
+
+        let rootWin = winObj as! AXUIElement
+        var queue: [(AXUIElement, Int)] = [(rootWin, 0)]
+        var visited = 0
+        let maxVisit = 1100
+        let maxDepth = 18
+
+        var dailyRect: CGRect?
+        var sawIncentiveDoc = false
+        var buttons: [(AXUIElement, String, Bool, CGRect)] = []
+
+        while !queue.isEmpty && visited < maxVisit {
+            let (el, depth) = queue.removeFirst()
+            visited += 1
+
+            let role = copyStringAttr(el, kAXRoleAttribute as CFString)
+            let title = cleanText(copyStringAttr(el, kAXTitleAttribute as CFString))
+            let desc = cleanText(copyStringAttr(el, kAXDescriptionAttribute as CFString))
+            let val = cleanText(copyStringAttr(el, kAXValueAttribute as CFString))
+            let text = !title.isEmpty ? title : (!desc.isEmpty ? desc : val)
+
+            if text.contains("免费用豆包工作") || text.contains("做任务领额度") || text.contains("累计获得额度") {
+                sawIncentiveDoc = true
+            }
+
+            if text == "每日签到", let frame = copyElementFrame(el), frame.width > 10, frame.height > 8 {
+                dailyRect = frame
+            }
+
+            if role == (kAXButtonRole as String), let frame = copyElementFrame(el), frame.width > 10, frame.height > 10 {
+                let enabled = copyBoolAttr(el, kAXEnabledAttribute as CFString, defaultValue: true)
+                buttons.append((el, text, enabled, frame))
+            }
+
+            if depth < maxDepth {
+                var childrenVal: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenVal) == .success,
+                   let children = childrenVal as? [AXUIElement] {
+                    for child in children {
+                        queue.append((child, depth + 1))
+                    }
+                }
+            }
+        }
+
+        guard let dRect = dailyRect else {
+            return IncentiveCheckResult(
+                status: .notLoaded,
+                detail: sawIncentiveDoc ? "任务页已打开，等待「每日签到」条目加载..." : "尚未打开「免费用豆包工作」页面"
+            )
+        }
+
+        for (btnEl, btnName, isEnabled, bRect) in buttons {
+            let dy = abs(bRect.midY - dRect.midY)
+            if dy <= 55 && bRect.minX > dRect.minX + 80 {
+                if isDoubaoAlreadySignedText(btnName) || btnName.contains("已完成") || !isEnabled {
+                    return IncentiveCheckResult(status: .alreadySignedIn, detail: "官方任务页确认「每日签到」状态为[\(btnName)]")
+                }
+                if btnName.contains("签到") || btnName.contains("领") || btnName.contains("去完成") {
+                    return IncentiveCheckResult(
+                        status: .needsCheckIn,
+                        signButton: btnEl,
+                        signButtonPoint: CGPoint(x: bRect.midX, y: bRect.midY),
+                        detail: "官方任务页发现可点击按钮[\(btnName)]"
+                    )
+                }
+            }
+        }
+
+        return IncentiveCheckResult(status: .alreadySignedIn, detail: "官方「免费用豆包工作」任务页确认：今日「每日签到」已完成")
+    }
+
+    static func findBottomLeftProfileButton(pid: pid_t, winRect: CGRect) -> (AXUIElement, CGPoint)? {
+        guard Permissions.isAccessibilityTrusted(prompt: false) else { return nil }
+        let appEl = AXUIElementCreateApplication(pid)
+        var winVal: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appEl, kAXMainWindowAttribute as CFString, &winVal) == .success,
+              let winObj = winVal else { return nil }
+
+        let rootWin = winObj as! AXUIElement
+        var queue: [(AXUIElement, Int)] = [(rootWin, 0)]
+        var visited = 0
+        var best: (AXUIElement, CGPoint)?
+        var bestScore: CGFloat = -1
+
+        while !queue.isEmpty && visited < 450 {
+            let (el, depth) = queue.removeFirst()
+            visited += 1
+
+            let role = copyStringAttr(el, kAXRoleAttribute as CFString)
+            if role == (kAXButtonRole as String), let r = copyElementFrame(el) {
+                let title = cleanText(copyStringAttr(el, kAXTitleAttribute as CFString))
+                let desc = cleanText(copyStringAttr(el, kAXDescriptionAttribute as CFString))
+                let name = !title.isEmpty ? title : desc
+
+                if r.width >= 90 && r.height >= 28 && r.height <= 85
+                    && r.minX >= winRect.minX - 5 && r.minX <= winRect.minX + 260
+                    && r.maxY >= winRect.maxY - 95 && r.minY <= winRect.maxY
+                    && name != "设置" && !isDoubaoButtonText(name) {
+                    let bonus: CGFloat = (name.contains("免费体验") || name.contains("会员") || name.contains("专业版")) ? 1000 : 0
+                    let score = r.minY + bonus
+                    if score > bestScore {
+                        bestScore = score
+                        best = (el, CGPoint(x: r.midX, y: r.midY))
+                    }
+                }
+            }
+
+            if depth < 14 {
+                var childrenVal: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenVal) == .success,
+                   let children = childrenVal as? [AXUIElement] {
+                    for child in children { queue.append((child, depth + 1)) }
+                }
+            }
+        }
+        return best
+    }
+
+    static func findMenuItemInDoubao(pid: pid_t, keywords: [String]) -> (AXUIElement, CGPoint)? {
+        guard Permissions.isAccessibilityTrusted(prompt: false) else { return nil }
+        let appEl = AXUIElementCreateApplication(pid)
+        var windowsVal: CFTypeRef?
+        var roots: [AXUIElement] = []
+        if AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &windowsVal) == .success,
+           let ws = windowsVal as? [AXUIElement] {
+            roots = ws
+        }
+        if roots.isEmpty {
+            var winVal: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appEl, kAXMainWindowAttribute as CFString, &winVal) == .success,
+               let w = winVal {
+                roots = [w as! AXUIElement]
+            }
+        }
+
+        for root in roots {
+            var queue: [(AXUIElement, Int)] = [(root, 0)]
+            var visited = 0
+            while !queue.isEmpty && visited < 500 {
+                let (el, depth) = queue.removeFirst()
+                visited += 1
+                let title = cleanText(copyStringAttr(el, kAXTitleAttribute as CFString))
+                let desc = cleanText(copyStringAttr(el, kAXDescriptionAttribute as CFString))
+                let val = cleanText(copyStringAttr(el, kAXValueAttribute as CFString))
+                let name = !title.isEmpty ? title : (!desc.isEmpty ? desc : val)
+
+                if !name.isEmpty && !name.contains("关闭标签页"), let r = copyElementFrame(el), r.width >= 20, r.height >= 12 {
+                    for kw in keywords {
+                        if name == kw || (name.contains(kw) && name.count <= kw.count + 6) {
+                            return (el, CGPoint(x: r.midX, y: r.midY))
+                        }
+                    }
+                }
+                if depth < 14 {
+                    var childrenVal: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenVal) == .success,
+                       let children = childrenVal as? [AXUIElement] {
+                        for child in children { queue.append((child, depth + 1)) }
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
+    static func closeIncentiveTab(pid: pid_t) -> Bool {
+        guard Permissions.isAccessibilityTrusted(prompt: false) else { return false }
+        let appEl = AXUIElementCreateApplication(pid)
+        var winVal: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appEl, kAXMainWindowAttribute as CFString, &winVal) == .success,
+              let winObj = winVal else { return false }
+
+        let rootWin = winObj as! AXUIElement
+        var queue: [(AXUIElement, Int)] = [(rootWin, 0)]
+        var visited = 0
+        while !queue.isEmpty && visited < 450 {
+            let (el, depth) = queue.removeFirst()
+            visited += 1
+            let title = cleanText(copyStringAttr(el, kAXTitleAttribute as CFString))
+            let desc = cleanText(copyStringAttr(el, kAXDescriptionAttribute as CFString))
+            let name = !title.isEmpty ? title : desc
+            if name.contains("关闭标签页") && (name.contains("免费用豆包") || name.contains("豆包工作")) {
+                return tryPressAxElement(el)
+            }
+            if depth < 12 {
+                var childrenVal: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenVal) == .success,
+                   let children = childrenVal as? [AXUIElement] {
+                    for child in children { queue.append((child, depth + 1)) }
+                }
+            }
+        }
+        return false
+    }
+
+    private static func copyBoolAttr(_ el: AXUIElement, _ attr: CFString, defaultValue: Bool) -> Bool {
+        var val: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, attr, &val) == .success, let b = val as? Bool else {
+            return defaultValue
+        }
+        return b
     }
 
     private static func tryDetectByAccessibility(pid: pid_t, roi: CGRect) -> DetectionResult {
