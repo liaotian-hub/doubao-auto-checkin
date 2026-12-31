@@ -49,6 +49,8 @@ namespace DailyCheckIn
         private Button _btnRun;
         private Button _btnStop;
         private Button _btnCheckUpdate;
+        private Button _btnCopyLog;
+        private Label _lblLogHeader;
         private TextBox _txtLog;
 
         public MainForm(bool isAutoStartLaunch, bool isJustUpdated)
@@ -349,9 +351,46 @@ namespace DailyCheckIn
             };
 
             this.Controls.AddRange(new Control[] { _btnRun, _btnStop, _btnCheckUpdate, btnReset });
-            y += 48;
+            y += 46;
 
-            // 5. Log Box
+            // 5. Log Feedback Header Bar
+            _lblLogHeader = new Label
+            {
+                Text = "运行日志（遇到问题可点右侧按钮一键复制反馈）",
+                Location = new Point(pad, y + 6),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(71, 85, 105),
+                Font = new Font("Microsoft YaHei UI", 8.8f)
+            };
+
+            _btnCopyLog = new Button
+            {
+                Text = "📋 复制日志反馈",
+                Location = new Point(this.ClientSize.Width - pad - 224, y),
+                Size = new Size(124, 28),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                BackColor = Color.FromArgb(241, 245, 249),
+                FlatStyle = FlatStyle.Flat
+            };
+            _btnCopyLog.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+            _btnCopyLog.Click += (s, e) => CopyDiagnosticReportToClipboard(showTrayTip: false);
+
+            var btnOpenLogDir = new Button
+            {
+                Text = "打开日志目录",
+                Location = new Point(this.ClientSize.Width - pad - 94, y),
+                Size = new Size(94, 28),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right
+            };
+            btnOpenLogDir.Click += (s, e) =>
+            {
+                try { Process.Start("explorer.exe", StorageManager.LogDir); } catch { }
+            };
+
+            this.Controls.AddRange(new Control[] { _lblLogHeader, _btnCopyLog, btnOpenLogDir });
+            y += 34;
+
+            // 6. Log Box
             _txtLog = new TextBox
             {
                 Multiline = true,
@@ -373,6 +412,7 @@ namespace DailyCheckIn
             menu.Items.Add("打开主界面", null, (s, e) => ShowMainWindow());
             menu.Items.Add("立即执行签到", null, (s, e) => StartRunAsync(forceManual: true, triggerReason: "托盘手动触发"));
             menu.Items.Add("检查更新", null, (s, e) => CheckAndApplyUpdateAsync(manual: true));
+            menu.Items.Add("📋 复制日志反馈", null, (s, e) => CopyDiagnosticReportToClipboard(showTrayTip: true));
             menu.Items.Add("打开日志文件夹", null, (s, e) =>
             {
                 try { Process.Start("explorer.exe", StorageManager.LogDir); } catch { }
@@ -823,15 +863,93 @@ namespace DailyCheckIn
 
             string summary = icon + " 豆包：" + res.Message;
             AppendLogSafe("------ 本次结果 ------ " + summary);
+            UpdateLogFeedbackBanner(hasIssue);
+            if (hasIssue)
+            {
+                AppendLogSafe("💡 如需反馈问题，请点击上方「📋 复制日志反馈」按钮，直接粘贴发给开发者即可精准排查。");
+            }
             try
             {
                 _trayIcon.ShowBalloonTip(
                     5000,
                     "豆包每日自动签到助手",
-                    summary,
+                    hasIssue ? (summary + "\n（右键托盘可一键复制日志反馈）") : summary,
                     hasIssue ? ToolTipIcon.Warning : ToolTipIcon.Info);
             }
             catch { }
+        }
+
+        private void UpdateLogFeedbackBanner(bool hasIssue)
+        {
+            if (_lblLogHeader == null || _lblLogHeader.IsDisposed) return;
+            if (_lblLogHeader.InvokeRequired)
+            {
+                _lblLogHeader.BeginInvoke(new Action<bool>(UpdateLogFeedbackBanner), hasIssue);
+                return;
+            }
+            if (hasIssue)
+            {
+                _lblLogHeader.Text = "⚠️ 检测到异常/未完成，可点右侧「📋 复制日志反馈」发给开发者排查";
+                _lblLogHeader.ForeColor = Color.FromArgb(180, 83, 9);
+            }
+            else
+            {
+                _lblLogHeader.Text = "运行日志（遇到问题可点右侧按钮一键复制反馈）";
+                _lblLogHeader.ForeColor = Color.FromArgb(71, 85, 105);
+            }
+        }
+
+        private void CopyDiagnosticReportToClipboard(bool showTrayTip)
+        {
+            if (this.InvokeRequired)
+            {
+                this.BeginInvoke(new Action<bool>(CopyDiagnosticReportToClipboard), showTrayTip);
+                return;
+            }
+
+            try
+            {
+                var scr = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.Bounds : Rectangle.Empty;
+                int dpiPercent = 100;
+                try
+                {
+                    using (var g = this.CreateGraphics())
+                    {
+                        dpiPercent = (int)Math.Round(g.DpiX / 96.0 * 100.0);
+                    }
+                }
+                catch { }
+                string env = string.Format("主屏 {0}x{1}, DPI={2}%, OCR={3}",
+                    scr.Width, scr.Height, dpiPercent, RecognitionEngine.IsOcrAvailable() ? "已就绪" : "不可用");
+
+                string report = StorageManager.BuildDiagnosticReport(_config, _state, _txtLog != null ? _txtLog.Text : "", env);
+                Clipboard.SetText(report);
+
+                AppendLogSafe("✅ 已复制完整诊断日志（含版本号/系统环境/最近 80 行脱敏日志）到剪贴板，直接粘贴发送即可！");
+
+                if (_btnCopyLog != null && !_btnCopyLog.IsDisposed)
+                {
+                    _btnCopyLog.Text = "✅ 已复制反馈！";
+                    var resetTimer = new System.Windows.Forms.Timer { Interval = 2500 };
+                    resetTimer.Tick += (s, e) =>
+                    {
+                        resetTimer.Stop();
+                        resetTimer.Dispose();
+                        if (_btnCopyLog != null && !_btnCopyLog.IsDisposed)
+                            _btnCopyLog.Text = "📋 复制日志反馈";
+                    };
+                    resetTimer.Start();
+                }
+
+                if (showTrayTip)
+                {
+                    ShowTrayInfo("已复制诊断日志到剪贴板，直接粘贴发送即可排查问题。", ToolTipIcon.Info);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLogSafe("复制日志失败：" + ex.Message);
+            }
         }
 
         private void CheckAndApplyUpdateAsync(bool manual)

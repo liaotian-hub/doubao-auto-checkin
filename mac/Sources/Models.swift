@@ -72,7 +72,7 @@ struct CheckResult {
 }
 
 final class StorageManager {
-    static let appVersion = "1.4.1"
+    static let appVersion = "1.4.2"
 
     static var dataDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -153,5 +153,45 @@ final class StorageManager {
         } else {
             try? data.write(to: logFile)
         }
+    }
+
+    static func sanitizePath(_ text: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if !home.isEmpty {
+            return text.replacingOccurrences(of: home, with: "~")
+        }
+        return text
+    }
+
+    static func buildDiagnosticReport(config: AppConfig, state: CheckInState, uiLogText: String, permSummary: String) -> String {
+        var lines: [String] = []
+        lines.append("=== 豆包每日自动签到助手 诊断日志报告 ===")
+        lines.append("软件版本：v\(appVersion) (macOS Universal)")
+        lines.append("导出时间：\(todayString()) \(timeString())")
+        lines.append("系统版本：macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
+        lines.append("权限状态：\(permSummary)")
+        let pathExists = !config.doubaoAppPath.isEmpty && FileManager.default.fileExists(atPath: config.doubaoAppPath)
+        lines.append("豆包路径：\(config.doubaoAppPath.isEmpty ? "未配置" : "\(sanitizePath(config.doubaoAppPath)) (存在: \(pathExists))")")
+        lines.append(String(format: "关键配置：开机自启=%@, 延迟=%ds, 不关机守护=%@(%02d:%02d), 仅签一次=%@, 最长等待=%ds, 自动更新=%@",
+                            "\(config.autoStart)", config.startupDelaySeconds, "\(config.enableBackgroundWatch)",
+                            config.dailyCheckHour, config.dailyCheckMinute, "\(config.onlyOncePerDay)",
+                            config.waitSeconds, "\(config.autoCheckUpdate)"))
+        lines.append("今日状态：lastDate=\(state.lastDate.isEmpty ? "(空)" : state.lastDate) | lastMessage=\(state.lastMessage)")
+        lines.append("--- 最近运行日志（最多 80 行，路径已脱敏）---")
+
+        let todayFile = logDir.appendingPathComponent("\(todayString()).log")
+        if let content = try? String(contentsOf: todayFile, encoding: .utf8) {
+            let logLines = content.components(separatedBy: .newlines).filter { !$0.isEmpty }
+            for line in logLines.suffix(80) {
+                lines.append(sanitizePath(line))
+            }
+        } else if !uiLogText.isEmpty {
+            let logLines = uiLogText.components(separatedBy: .newlines).filter { !$0.isEmpty }
+            for line in logLines.suffix(80) {
+                lines.append(sanitizePath(line))
+            }
+        }
+        lines.append("=== 诊断日志结束 ===")
+        return lines.joined(separator: "\n")
     }
 }

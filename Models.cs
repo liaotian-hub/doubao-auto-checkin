@@ -88,7 +88,7 @@ namespace DailyCheckIn
 
     public static class StorageManager
     {
-        public const string AppVersion = "1.4.1";
+        public const string AppVersion = "1.4.2";
 
         public static string DataDir
         {
@@ -195,6 +195,79 @@ namespace DailyCheckIn
                 File.AppendAllText(logFile, line, Encoding.UTF8);
             }
             catch { }
+        }
+
+        public static string SanitizePathForShare(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text;
+            try
+            {
+                string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrEmpty(userProfile))
+                {
+                    text = text.Replace(userProfile, "%USERPROFILE%");
+                    text = text.Replace(userProfile.Replace("\\", "/"), "%USERPROFILE%");
+                }
+            }
+            catch { }
+            return text;
+        }
+
+        public static string BuildDiagnosticReport(AppConfig config, CheckInState state, string uiLogText, string extraEnv)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("=== 豆包每日自动签到助手 诊断日志报告 ===");
+            sb.AppendLine("软件版本：v" + AppVersion + " (Windows x64)");
+            sb.AppendLine("导出时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+            sb.AppendLine("操作系统：" + Environment.OSVersion.VersionString + (Environment.Is64BitOperatingSystem ? " (64位)" : " (32位)"));
+            if (!string.IsNullOrWhiteSpace(extraEnv))
+            {
+                sb.AppendLine("显示与识别：" + extraEnv);
+            }
+            string pathInfo = string.IsNullOrWhiteSpace(config.DoubaoPath)
+                ? "未配置"
+                : (SanitizePathForShare(config.DoubaoPath) + " (存在: " + File.Exists(config.DoubaoPath) + ")");
+            sb.AppendLine("豆包路径：" + pathInfo);
+            string[] postNames = new[] { "自动最小化", "保持打开", "关闭窗口" };
+            string postName = (config.PostAction >= 0 && config.PostAction < postNames.Length) ? postNames[config.PostAction] : config.PostAction.ToString();
+            sb.AppendLine(string.Format("关键配置：开机自启={0}, 延迟={1}s, 不关机守护={2}({3:D2}:{4:D2}), 仅签一次={5}, 签后={6}, 最长等待={7}s, 自动更新={8}",
+                config.AutoStart, config.StartupDelaySeconds, config.EnableBackgroundWatch,
+                config.DailyCheckHour, config.DailyCheckMinute, config.OnlyOncePerDay,
+                postName, config.WaitSeconds, config.AutoCheckUpdate));
+            sb.AppendLine(string.Format("今日状态：LastDate={0} | LastMessage={1}",
+                string.IsNullOrEmpty(state.LastDate) ? "(空)" : state.LastDate,
+                state.LastMessage ?? ""));
+            sb.AppendLine("--- 最近运行日志（最多 80 行，路径已脱敏）---");
+
+            string rawLog = "";
+            try
+            {
+                string todayFile = Path.Combine(LogDir, DateTime.Now.ToString("yyyy-MM-dd") + ".log");
+                if (File.Exists(todayFile))
+                {
+                    var lines = File.ReadAllLines(todayFile, Encoding.UTF8);
+                    int start = Math.Max(0, lines.Length - 80);
+                    for (int i = start; i < lines.Length; i++)
+                    {
+                        sb.AppendLine(SanitizePathForShare(lines[i]));
+                    }
+                    rawLog = "file";
+                }
+            }
+            catch { }
+
+            if (string.IsNullOrEmpty(rawLog) && !string.IsNullOrWhiteSpace(uiLogText))
+            {
+                var lines = uiLogText.Replace("\r\n", "\n").Split('\n');
+                int start = Math.Max(0, lines.Length - 80);
+                for (int i = start; i < lines.Length; i++)
+                {
+                    if (!string.IsNullOrEmpty(lines[i]))
+                        sb.AppendLine(SanitizePathForShare(lines[i]));
+                }
+            }
+            sb.AppendLine("=== 诊断日志结束 ===");
+            return sb.ToString();
         }
 
         private static string Serialize<T>(T obj)

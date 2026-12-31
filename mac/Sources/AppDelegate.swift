@@ -28,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var btnRun: NSButton!
     private var btnStop: NSButton!
     private var btnCheckUpdate: NSButton!
+    private var btnCopyLog: NSButton!
+    private var lblLogHeader: NSTextField!
     private var txtLog: NSTextView!
 
     // Runtime & cross-day state
@@ -131,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(withTitle: "打开主界面", action: #selector(menuOpenMain), keyEquivalent: "o")
         menu.addItem(withTitle: "立即执行签到", action: #selector(menuRunNow), keyEquivalent: "r")
         menu.addItem(withTitle: "检查更新", action: #selector(menuCheckUpdate), keyEquivalent: "u")
+        menu.addItem(withTitle: "📋 复制日志反馈", action: #selector(menuCopyLog), keyEquivalent: "c")
         menu.addItem(withTitle: "打开日志文件夹", action: #selector(menuOpenLogs), keyEquivalent: "l")
         menu.addItem(NSMenuItem.separator())
         menu.addItem(withTitle: "退出程序", action: #selector(menuQuit), keyEquivalent: "q")
@@ -321,9 +324,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         root.addSubview(btnStop)
         root.addSubview(btnCheckUpdate)
         root.addSubview(btnReset)
-        y -= 12
+        y -= 34
 
-        // 6. Log viewer
+        // 6. Log Feedback Toolbar
+        lblLogHeader = makeLabel("运行日志（遇到问题可点右侧按钮一键复制反馈）", bold: false, frame: NSRect(x: pad, y: y + 4, width: 350, height: 18))
+        lblLogHeader.font = NSFont.systemFont(ofSize: 11.5)
+        lblLogHeader.textColor = NSColor.secondaryLabelColor
+
+        btnCopyLog = NSButton(title: "📋 复制日志反馈", target: self, action: #selector(onCopyLog))
+        btnCopyLog.bezelStyle = .rounded
+        btnCopyLog.frame = NSRect(x: W - pad - 224, y: y, width: 124, height: 26)
+
+        let btnOpenLogs = NSButton(title: "打开日志目录", target: self, action: #selector(menuOpenLogs))
+        btnOpenLogs.bezelStyle = .rounded
+        btnOpenLogs.frame = NSRect(x: W - pad - 94, y: y, width: 94, height: 26)
+
+        root.addSubview(lblLogHeader)
+        root.addSubview(btnCopyLog)
+        root.addSubview(btnOpenLogs)
+        y -= 8
+
+        // 7. Log viewer
         let scrollView = NSScrollView(frame: NSRect(x: pad, y: pad, width: W - pad * 2, height: y - pad))
         scrollView.hasVerticalScroller = true
         scrollView.borderType = .bezelBorder
@@ -633,16 +654,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func showSummaryNotification(_ res: CheckResult) {
         let icon: String
+        var hasIssue = false
         switch res.status {
         case .success, .alreadyDone: icon = "✅"
         case .skipped: icon = "⏭️"
         case .userDismissed: icon = "⏸️"
-        case .notFoundOrMaybeDone: icon = "ℹ️"
-        case .failed: icon = "❌"
+        case .notFoundOrMaybeDone: icon = "ℹ️"; hasIssue = true
+        case .failed: icon = "❌"; hasIssue = true
         }
         let summary = "\(icon) 豆包：\(res.message)"
         appendLog("------ 本次结果 ------ \(summary)")
-        sendNotification(title: "豆包每日自动签到助手", body: summary)
+        if hasIssue {
+            lblLogHeader?.stringValue = "⚠️ 检测到异常/未完成，可点右侧「📋 复制日志反馈」发给开发者排查"
+            lblLogHeader?.textColor = NSColor.systemOrange
+            appendLog("💡 如需反馈问题，请点击上方「📋 复制日志反馈」按钮，直接粘贴发给开发者即可精准排查。")
+        } else {
+            lblLogHeader?.stringValue = "运行日志（遇到问题可点右侧按钮一键复制反馈）"
+            lblLogHeader?.textColor = NSColor.secondaryLabelColor
+        }
+        sendNotification(title: "豆包每日自动签到助手", body: hasIssue ? "\(summary)（菜单栏可一键复制日志反馈）" : summary)
+    }
+
+    private func copyDiagnosticLog(notify: Bool) {
+        let axOk = Permissions.isAccessibilityTrusted(prompt: false)
+        let scrOk = Permissions.isScreenRecordingGranted()
+        let permSummary = "辅助功能=\(axOk ? "已授权" : "未授权"), 屏幕录制=\(scrOk ? "已授权" : "未授权")"
+        let report = StorageManager.buildDiagnosticReport(
+            config: config,
+            state: state,
+            uiLogText: txtLog?.string ?? "",
+            permSummary: permSummary
+        )
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(report, forType: .string)
+
+        appendLog("✅ 已复制完整诊断日志（含版本号/系统环境/最近 80 行脱敏日志）到剪贴板，直接粘贴发送即可！")
+        btnCopyLog?.title = "✅ 已复制反馈！"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            self?.btnCopyLog?.title = "📋 复制日志反馈"
+        }
+        if notify {
+            sendNotification(title: "豆包每日自动签到助手", body: "已复制诊断日志到剪贴板，直接粘贴发送即可排查问题。")
+        }
     }
 
     // MARK: - Auto Update
@@ -750,6 +804,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func menuOpenMain() { showMainWindow() }
     @objc private func menuRunNow() { startRunAsync(forceManual: true, triggerReason: "菜单栏手动触发") }
     @objc private func menuCheckUpdate() { checkAndApplyUpdate(manual: true) }
+    @objc private func menuCopyLog() { copyDiagnosticLog(notify: true) }
     @objc private func menuOpenLogs() { NSWorkspace.shared.open(StorageManager.logDir) }
     @objc private func menuQuit() { NSApp.terminate(nil) }
 
@@ -804,6 +859,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func onCheckUpdate() {
         checkAndApplyUpdate(manual: true)
+    }
+
+    @objc private func onCopyLog() {
+        copyDiagnosticLog(notify: false)
     }
 
     @objc private func onResetState() {
