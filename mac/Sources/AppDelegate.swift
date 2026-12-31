@@ -43,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let stateLock = NSLock()
 
     private let maxAutoAttemptsPerDay = 3
-    private let autoFailureCooldownSeconds: TimeInterval = 30 * 60
+    private let autoRetryCooldownMinutes = [5, 15, 30]
 
     init(isAutoStartLaunch: Bool, isJustUpdated: Bool) {
         self.isAutoStartLaunch = isAutoStartLaunch
@@ -576,12 +576,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 } else if !forceManual && !res.countsAsDoneToday && res.status != .skipped {
                     let today = StorageManager.todayString()
                     if self.autoRetryDate != today { self.resetDailyAutoRetryState() }
+                    let idx = min(self.autoFailCountToday, self.autoRetryCooldownMinutes.count - 1)
+                    let cooldownMin = self.autoRetryCooldownMinutes[idx]
                     self.autoFailCountToday += 1
-                    self.nextAutoRetryAfter = Date().addingTimeInterval(self.autoFailureCooldownSeconds)
+                    self.nextAutoRetryAfter = Date().addingTimeInterval(TimeInterval(cooldownMin * 60))
                     if self.autoFailCountToday >= self.maxAutoAttemptsPerDay {
                         self.appendLog("今日自动尝试已达上限 (\(self.maxAutoAttemptsPerDay) 次)，今日不再自动打扰，可手动点击「立即签到测试」。")
                     } else {
-                        self.appendLog("本次未完成签到，30 分钟后再自动重试（今日第 \(self.autoFailCountToday)/\(self.maxAutoAttemptsPerDay) 次）。")
+                        self.appendLog("本次未完成签到，将在 \(cooldownMin) 分钟后自动重试（今日第 \(self.autoFailCountToday)/\(self.maxAutoAttemptsPerDay) 次，避开开机卡顿高峰）。")
                     }
                 } else if res.countsAsDoneToday {
                     self.resetDailyAutoRetryState()

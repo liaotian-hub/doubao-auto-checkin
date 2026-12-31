@@ -40,7 +40,7 @@ namespace DailyCheckIn
             PostAction = (int)PostActionMode.Minimize;
             OnlyOncePerDay = true;
             MinimizeToTray = true;
-            WaitSeconds = 18;
+            WaitSeconds = 90;
             EnableBackgroundWatch = true;
             DailyCheckHour = 9;
             DailyCheckMinute = 0;
@@ -88,7 +88,7 @@ namespace DailyCheckIn
 
     public static class StorageManager
     {
-        public const string AppVersion = "1.3.3";
+        public const string AppVersion = "1.3.4";
 
         public static string DataDir
         {
@@ -131,7 +131,8 @@ namespace DailyCheckIn
                     if (cfg != null)
                     {
                         if (cfg.StartupDelaySeconds < 0) cfg.StartupDelaySeconds = 25;
-                        if (cfg.WaitSeconds < 5) cfg.WaitSeconds = 18;
+                        // Smoothly upgrade old 18s timeout to 90s for slow/low-spec PCs
+                        if (cfg.WaitSeconds < 60) cfg.WaitSeconds = 90;
                         // Migrate v1.0 config cleanly: default EnableBackgroundWatch = true & 09:00
                         if (raw.IndexOf("EnableBackgroundWatch", StringComparison.OrdinalIgnoreCase) < 0)
                         {

@@ -64,14 +64,20 @@ final class CheckInRunner {
             return CheckResult(status: .failed, message: msg)
         }
 
-        // 2. Wait for running app & main window (up to 25s)
+        // 2. Wait patiently for running app & main window (up to 90s for slower/booting Macs)
         let winStart = Date()
         var runningApp: NSRunningApplication?
         var targetWin: TargetWindowInfo?
+        var nextWaitLogSec = 12
 
-        while Date().timeIntervalSince(winStart) < 25 {
+        while Date().timeIntervalSince(winStart) < 90 {
             if cancelRequested {
                 return CheckResult(status: .failed, message: "已取消")
+            }
+            let elapsedSec = Int(Date().timeIntervalSince(winStart))
+            if elapsedSec >= nextWaitLogSec {
+                log("… 豆包正在加载中，已等待 \(elapsedSec) 秒（适配慢启动环境，最长等待 90 秒）...")
+                nextWaitLogSec += 12
             }
             if let app = MacAutomation.findRunningDoubao(appPath: appPath) {
                 runningApp = app
@@ -81,28 +87,32 @@ final class CheckInRunner {
                     break
                 }
             }
-            sleepCancellable(0.7)
+            sleepCancellable(0.8)
         }
 
         guard let app = runningApp, var win = targetWin else {
-            let msg = "等待豆包主窗口超时（请确认豆包能正常打开）"
+            let msg = "等待豆包主窗口超时（已等待 90 秒，请确认豆包能正常打开）"
             log("❌ \(msg)")
             saveOutcome(&state, today: today, status: .failed, message: msg)
             return CheckResult(status: .failed, message: msg)
         }
 
         MacAutomation.bringToFront(app: app)
-        log("豆包窗口已就绪，等待界面及左下角签到卡片加载...")
-        sleepCancellable(2.2)
+        log("豆包窗口已就绪，自适应等待页面渲染与左下角签到卡片弹出...")
+        sleepCancellable(2.0)
 
-        // 3. Poll for sign-in card
-        // IMPORTANT: BringToFront was called ONCE above. Never force-reopen Doubao inside the loop
-        // so if the user closes/hides Doubao, we respect it immediately and stop!
+        // 3. Adaptive progressive-backoff polling for sign-in card
+        // - If page is still loading (uiReady == false): wait patiently up to WaitSeconds (default 90s)
+        // - Once sidebar/UI is rendered (uiReady == true): grant extra 25s grace window for async card popup
+        // - Progressive interval (1.2s -> 2.2s -> 3.5s) minimizes CPU load on slower machines
         let postAction = PostActionMode(rawValue: config.postAction) ?? .hideApp
+        let maxWaitSeconds = Double(max(30, config.waitSeconds))
+        let cardGraceAfterUiReadySeconds: Double = 25.0
         let scanStart = Date()
+        var uiReadyTime: Date?
         var scanCount = 0
 
-        while Date().timeIntervalSince(scanStart) < Double(config.waitSeconds) {
+        while Date().timeIntervalSince(scanStart) < maxWaitSeconds {
             if cancelRequested {
                 return CheckResult(status: .failed, message: "已取消")
             }
@@ -125,6 +135,11 @@ final class CheckInRunner {
             let det = RecognitionEngine.detectDoubao(window: win)
             if cancelRequested {
                 return CheckResult(status: .failed, message: "已取消")
+            }
+
+            if det.uiReady && uiReadyTime == nil {
+                uiReadyTime = Date()
+                log("📄 检测到豆包主界面已渲染完成，继续等待左下角签到卡片弹出（最多再等 25 秒）...")
             }
 
             if det.outcome == .alreadySignedIn {
@@ -216,11 +231,20 @@ final class CheckInRunner {
                     }
                 }
                 return pending(&state, today, "已点击，但按钮仍在，请在豆包内确认")
-            } else if scanCount == 1 || scanCount % 4 == 0 {
-                log("… 第 \(scanCount) 次扫描：\(det.detail)（继续等待卡片加载）")
+            } else {
+                if let readyAt = uiReadyTime, Date().timeIntervalSince(readyAt) >= cardGraceAfterUiReadySeconds {
+                    log("ℹ️ 豆包主界面已加载超过 25 秒仍未出现签到卡片，提前结束本轮扫描（可能今日已签或未登录）。")
+                    break
+                }
+                if scanCount == 1 || scanCount % 4 == 0 {
+                    let waited = Int(Date().timeIntervalSince(scanStart))
+                    log("… 第 \(scanCount) 次扫描（已等 \(waited)s）：\(det.detail)")
+                }
             }
 
-            sleepCancellable(1.2)
+            let elapsed = Date().timeIntervalSince(scanStart)
+            let interval = elapsed < 15 ? 1.2 : (elapsed < 40 ? 2.2 : 3.5)
+            sleepCancellable(interval)
         }
 
         let timeoutMsg = "等待超时未见签到卡片（可能今日已签、未登录或未授屏幕录制权限）"

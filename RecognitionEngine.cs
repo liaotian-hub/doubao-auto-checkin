@@ -44,6 +44,7 @@ namespace DailyCheckIn
         public string Source { get; set; }
         public string Detail { get; set; }
         public AutomationElement UiaElement { get; set; }
+        public bool UiReady { get; set; }
     }
 
     public static class RecognitionEngine
@@ -105,6 +106,7 @@ namespace DailyCheckIn
                     return new DetectionResult { Outcome = DetectionOutcome.NotFound, Detail = "截图区域无效" };
                 }
                 var localRes = AnalyzeDoubaoBitmap(bmp);
+                if (uiaRes.UiReady) localRes.UiReady = true;
                 if (localRes.Outcome == DetectionOutcome.FoundButton)
                 {
                     localRes.ScreenClickPoint = new Point(
@@ -120,6 +122,16 @@ namespace DailyCheckIn
             var normalHits = RunOcrChannelNormal(bmp, 3);
             var buttonHits = RunOcrChannelButton(bmp, 3);
 
+            bool uiReady = false;
+            foreach (var h in normalHits)
+            {
+                if (IsDoubaoUiReadyText(h.Text))
+                {
+                    uiReady = true;
+                    break;
+                }
+            }
+
             // Check if already signed in
             foreach (var h in Concat(normalHits, buttonHits))
             {
@@ -129,7 +141,8 @@ namespace DailyCheckIn
                     {
                         Outcome = DetectionOutcome.AlreadySignedIn,
                         Source = "OCR",
-                        Detail = "检测到已签到状态(" + h.Text + ")"
+                        Detail = "检测到已签到状态(" + h.Text + ")",
+                        UiReady = true
                     };
                 }
             }
@@ -141,6 +154,7 @@ namespace DailyCheckIn
                 if (IsDoubaoCardText(h.Text))
                 {
                     cardAnchor = h;
+                    uiReady = true;
                     break;
                 }
             }
@@ -159,7 +173,8 @@ namespace DailyCheckIn
                     Outcome = DetectionOutcome.FoundButton,
                     ScreenClickPoint = bestBtn.Center,
                     Source = "OCR-按钮通道",
-                    Detail = "识别到按钮[" + bestBtn.Text + "]" + (cardAnchor != null ? "，卡片[" + cardAnchor.Text + "]" : "")
+                    Detail = "识别到按钮[" + bestBtn.Text + "]" + (cardAnchor != null ? "，卡片[" + cardAnchor.Text + "]" : ""),
+                    UiReady = true
                 };
             }
 
@@ -167,7 +182,10 @@ namespace DailyCheckIn
             {
                 Outcome = DetectionOutcome.NotFound,
                 Source = "OCR",
-                Detail = cardAnchor != null ? "看到卡片[" + cardAnchor.Text + "]但未识别到签到按钮" : "未检测到豆包签到卡片"
+                Detail = cardAnchor != null
+                    ? "看到卡片[" + cardAnchor.Text + "]但未识别到签到按钮"
+                    : (uiReady ? "豆包界面已加载，等待签到卡片弹出" : "豆包页面仍在加载中"),
+                UiReady = uiReady
             };
         }
 
@@ -211,8 +229,9 @@ namespace DailyCheckIn
 
                 var elements = root.FindAll(TreeScope.Descendants, condition);
                 if (elements == null || elements.Count == 0)
-                    return new DetectionResult { Outcome = DetectionOutcome.NotFound };
+                    return new DetectionResult { Outcome = DetectionOutcome.NotFound, UiReady = false };
 
+                bool uiReady = elements.Count >= 12;
                 int limit = Math.Min(elements.Count, 400);
                 for (int i = 0; i < limit; i++)
                 {
@@ -226,6 +245,7 @@ namespace DailyCheckIn
                     {
                         name = CleanText(el.Current.Name);
                         if (string.IsNullOrEmpty(name)) continue;
+                        if (!uiReady && IsDoubaoUiReadyText(name)) uiReady = true;
                         rect = el.Current.BoundingRectangle;
                     }
                     catch { continue; }
@@ -241,7 +261,8 @@ namespace DailyCheckIn
                         {
                             Outcome = DetectionOutcome.AlreadySignedIn,
                             Source = "UIA",
-                            Detail = "UIA检测到[" + name + "]"
+                            Detail = "UIA检测到[" + name + "]",
+                            UiReady = true
                         };
                     }
                     if (IsDoubaoButtonText(name))
@@ -252,14 +273,16 @@ namespace DailyCheckIn
                             ScreenClickPoint = new Point(cx, cy),
                             Source = "UIA",
                             Detail = "UIA定位到按钮[" + name + "]",
-                            UiaElement = el
+                            UiaElement = el,
+                            UiReady = true
                         };
                     }
                 }
+                return new DetectionResult { Outcome = DetectionOutcome.NotFound, UiReady = uiReady };
             }
             catch { }
 
-            return new DetectionResult { Outcome = DetectionOutcome.NotFound };
+            return new DetectionResult { Outcome = DetectionOutcome.NotFound, UiReady = false };
         }
 
         private static List<OcrTextHit> RunOcrChannelNormal(Bitmap src, int scale)
@@ -507,6 +530,19 @@ namespace DailyCheckIn
         {
             if (string.IsNullOrEmpty(text)) return "";
             return Regex.Replace(text, @"\s+", "").Trim();
+        }
+
+        private static bool IsDoubaoUiReadyText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            return text.Contains("免费体验")
+                || text.Contains("新对话")
+                || text.Contains("工作台")
+                || text.Contains("发消息")
+                || text.Contains("新工作任务")
+                || text.Contains("最近")
+                || text.Contains("今日签到")
+                || text.Contains("额度");
         }
 
         private static bool IsDoubaoAlreadySignedText(string text)

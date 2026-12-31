@@ -73,47 +73,61 @@ namespace DailyCheckIn
                 Log("检测到豆包已在运行，正在唤起主窗口...");
             }
 
-            // 2. Wait for main window (up to 25s)
+            // 2. Wait patiently for main window (up to 90s for slower/low-spec PCs at boot)
             var winSw = Stopwatch.StartNew();
-            while (hWnd == IntPtr.Zero && winSw.Elapsed.TotalSeconds < 25)
+            int nextWaitLogSec = 12;
+            bool relaunchedOnce = false;
+            while (hWnd == IntPtr.Zero && winSw.Elapsed.TotalSeconds < 90)
             {
                 if (token.IsCancellationRequested)
                     return new CheckResult { Status = CheckResultStatus.Failed, Message = "已取消" };
-                Thread.Sleep(700);
+
+                if ((int)winSw.Elapsed.TotalSeconds >= nextWaitLogSec)
+                {
+                    Log(string.Format("… 豆包正在加载中，已等待 {0} 秒（适配低配电脑慢启动，最长等待 90 秒）...", (int)winSw.Elapsed.TotalSeconds));
+                    nextWaitLogSec += 12;
+
+                    // If Doubao is running in tray without a visible window after 18s, invoke exe once to surface window
+                    if (!relaunchedOnce && winSw.Elapsed.TotalSeconds >= 18)
+                    {
+                        relaunchedOnce = true;
+                        try
+                        {
+                            Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true });
+                        }
+                        catch { }
+                    }
+                }
+
+                SleepCancellable(800, token);
                 hWnd = NativeWin32.FindMainWindowByProcessName("Doubao");
             }
 
             if (hWnd == IntPtr.Zero)
             {
-                try
-                {
-                    Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true });
-                    Thread.Sleep(2500);
-                    hWnd = NativeWin32.FindMainWindowByProcessName("Doubao");
-                }
-                catch { }
-            }
-
-            if (hWnd == IntPtr.Zero)
-            {
-                string msg = "等待豆包主窗口超时（请确认豆包能正常打开）";
+                string msg = "等待豆包主窗口超时（已等待 90 秒，请确认豆包能正常打开）";
                 Log("❌ " + msg);
                 SaveOutcome(state, today, CheckResultStatus.Failed, msg);
                 return new CheckResult { Status = CheckResultStatus.Failed, Message = msg };
             }
 
             NativeWin32.BringToFront(hWnd);
-            Log("豆包窗口已就绪，等待界面及左下角签到卡片加载...");
-            SleepCancellable(2200, token);
+            Log("豆包窗口已就绪，自适应等待页面渲染与左下角签到卡片弹出...");
+            SleepCancellable(2000, token);
 
-            // 3. Poll for bottom-left sign-in card
-            // IMPORTANT: BringToFront was called ONCE above. Never force-reopen Doubao inside the loop
-            // so if the user clicks the red X / minimizes Doubao, we respect it immediately and stop!
+            // 3. Adaptive progressive-backoff polling for bottom-left sign-in card
+            // - If page is still white/loading (UiReady == false): wait patiently up to WaitSeconds (default 90s)
+            // - Once sidebar/UI is rendered (UiReady == true): grant an extra 25s grace window for async card popup
+            // - Progressive polling interval (1.2s -> 2.2s -> 3.5s) keeps CPU usage minimal on low-spec PCs
+            // - IMPORTANT: Never force-reopen Doubao inside the loop; respect user closing/minimizing immediately
             var postAction = (PostActionMode)config.PostAction;
+            int maxWaitSeconds = Math.Max(30, config.WaitSeconds);
+            const double cardGraceAfterUiReadySeconds = 25.0;
             var scanSw = Stopwatch.StartNew();
+            Stopwatch uiReadySw = null;
             int scanCount = 0;
 
-            while (scanSw.Elapsed.TotalSeconds < config.WaitSeconds)
+            while (scanSw.Elapsed.TotalSeconds < maxWaitSeconds)
             {
                 if (token.IsCancellationRequested)
                     return new CheckResult { Status = CheckResultStatus.Failed, Message = "已取消" };
@@ -132,6 +146,12 @@ namespace DailyCheckIn
                 DetectionResult det = RecognitionEngine.DetectDoubao(hWnd, winRect);
                 if (token.IsCancellationRequested)
                     return new CheckResult { Status = CheckResultStatus.Failed, Message = "已取消" };
+
+                if (det.UiReady && uiReadySw == null)
+                {
+                    uiReadySw = Stopwatch.StartNew();
+                    Log("📄 检测到豆包主界面已渲染完成，继续等待左下角签到卡片弹出（最多再等 25 秒）...");
+                }
 
                 if (det.Outcome == DetectionOutcome.AlreadySignedIn)
                 {
@@ -251,13 +271,22 @@ namespace DailyCheckIn
                 }
                 else
                 {
+                    if (uiReadySw != null && uiReadySw.Elapsed.TotalSeconds >= cardGraceAfterUiReadySeconds)
+                    {
+                        Log("ℹ️ 豆包主界面已加载超过 25 秒仍未出现签到卡片，提前结束本轮扫描（可能今日已签或未登录）。");
+                        break;
+                    }
                     if (scanCount == 1 || scanCount % 4 == 0)
                     {
-                        Log(string.Format("… 第 {0} 次扫描：{1}（继续等待卡片加载）", scanCount, det.Detail));
+                        Log(string.Format("… 第 {0} 次扫描（已等 {1}s）：{2}",
+                            scanCount, (int)scanSw.Elapsed.TotalSeconds, det.Detail));
                     }
                 }
 
-                SleepCancellable(1200, token);
+                // Progressive backoff interval to stay fast on fast PCs and light on slow PCs
+                double elapsed = scanSw.Elapsed.TotalSeconds;
+                int sleepMs = elapsed < 15 ? 1200 : (elapsed < 40 ? 2200 : 3500);
+                SleepCancellable(sleepMs, token);
             }
 
             string timeoutMsg = "等待超时未见签到卡片（可能今日已签或尚未登录）";

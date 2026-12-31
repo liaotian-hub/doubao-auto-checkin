@@ -16,13 +16,15 @@ struct DetectionResult {
     let source: String
     let detail: String
     let axElement: AXUIElement?
+    let uiReady: Bool
 
-    init(outcome: DetectionOutcome, screenPoint: CGPoint, source: String, detail: String, axElement: AXUIElement? = nil) {
+    init(outcome: DetectionOutcome, screenPoint: CGPoint, source: String, detail: String, axElement: AXUIElement? = nil, uiReady: Bool = false) {
         self.outcome = outcome
         self.screenPoint = screenPoint
         self.source = source
         self.detail = detail
         self.axElement = axElement
+        self.uiReady = uiReady
     }
 }
 
@@ -72,11 +74,15 @@ enum RecognitionEngine {
         }
 
         let sawCard = normalHits.first { isDoubaoCardText($0.text) }
+        let uiReady = axRes.uiReady || sawCard != nil || normalHits.contains { isDoubaoUiReadyText($0.text) }
         return DetectionResult(
             outcome: .notFound,
             screenPoint: .zero,
             source: "Vision",
-            detail: sawCard != nil ? "看到卡片[\(sawCard!.text)]但未识别到签到按钮" : "未检测到豆包签到卡片"
+            detail: sawCard != nil
+                ? "看到卡片[\(sawCard!.text)]但未识别到签到按钮"
+                : (uiReady ? "豆包界面已加载，等待签到卡片弹出" : "豆包页面仍在加载中"),
+            uiReady: uiReady
         )
     }
 
@@ -88,7 +94,8 @@ enum RecognitionEngine {
                     outcome: .alreadySignedIn,
                     screenPoint: .zero,
                     source: sourcePrefix,
-                    detail: "检测到已签到状态(\(h.text))"
+                    detail: "检测到已签到状态(\(h.text))",
+                    uiReady: true
                 )
             }
         }
@@ -100,7 +107,8 @@ enum RecognitionEngine {
                 outcome: .foundButton,
                 screenPoint: btn.screenCenter,
                 source: sourcePrefix,
-                detail: "识别到按钮[\(btn.text)]\(cardDesc)"
+                detail: "识别到按钮[\(btn.text)]\(cardDesc)",
+                uiReady: true
             )
         }
         return nil
@@ -182,6 +190,7 @@ enum RecognitionEngine {
         var visited = 0
         let maxVisit = 450
         let maxDepth = 14
+        var sawUiReady = false
 
         while !queue.isEmpty && visited < maxVisit {
             let (el, depth) = queue.removeFirst()
@@ -192,14 +201,18 @@ enum RecognitionEngine {
             let val = cleanText(copyStringAttr(el, kAXValueAttribute as CFString))
             let text = !title.isEmpty ? title : (!desc.isEmpty ? desc : val)
 
+            if !sawUiReady && isDoubaoUiReadyText(text) {
+                sawUiReady = true
+            }
+
             if !text.isEmpty, let frame = copyElementFrame(el), frame.width > 4, frame.height > 4 {
                 let center = CGPoint(x: frame.midX, y: frame.midY)
                 if roi.contains(center) {
                     if isDoubaoAlreadySignedText(text) {
-                        return DetectionResult(outcome: .alreadySignedIn, screenPoint: .zero, source: "AX", detail: "辅助功能检测到[\(text)]")
+                        return DetectionResult(outcome: .alreadySignedIn, screenPoint: .zero, source: "AX", detail: "辅助功能检测到[\(text)]", uiReady: true)
                     }
                     if isDoubaoButtonText(text) {
-                        return DetectionResult(outcome: .foundButton, screenPoint: center, source: "AX", detail: "辅助功能定位到按钮[\(text)]", axElement: el)
+                        return DetectionResult(outcome: .foundButton, screenPoint: center, source: "AX", detail: "辅助功能定位到按钮[\(text)]", axElement: el, uiReady: true)
                     }
                 }
             }
@@ -215,7 +228,7 @@ enum RecognitionEngine {
             }
         }
 
-        return DetectionResult(outcome: .notFound, screenPoint: .zero, source: "AX", detail: "")
+        return DetectionResult(outcome: .notFound, screenPoint: .zero, source: "AX", detail: "", uiReady: sawUiReady || visited >= 30)
     }
 
     private static func copyStringAttr(_ el: AXUIElement, _ attr: CFString) -> String {
@@ -245,6 +258,18 @@ enum RecognitionEngine {
 
     private static func cleanText(_ text: String) -> String {
         return text.components(separatedBy: .whitespacesAndNewlines).joined()
+    }
+
+    private static func isDoubaoUiReadyText(_ text: String) -> Bool {
+        if text.isEmpty { return false }
+        return text.contains("免费体验")
+            || text.contains("新对话")
+            || text.contains("工作台")
+            || text.contains("发消息")
+            || text.contains("新工作任务")
+            || text.contains("最近")
+            || text.contains("今日签到")
+            || text.contains("额度")
     }
 
     private static func isDoubaoAlreadySignedText(_ text: String) -> Bool {

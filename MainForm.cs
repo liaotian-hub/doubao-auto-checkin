@@ -33,7 +33,7 @@ namespace DailyCheckIn
         private readonly object _triggerLock = new object();
 
         private const int MaxAutoAttemptsPerDay = 3;
-        private const int AutoFailureCooldownMinutes = 30;
+        private static readonly int[] AutoRetryCooldownMinutes = new[] { 5, 15, 30 };
 
         private NotifyIcon _trayIcon;
         private Label _lblStatus;
@@ -779,16 +779,17 @@ namespace DailyCheckIn
                     {
                         string today = StorageManager.TodayString();
                         if (_autoRetryDate != today) ResetDailyAutoRetryState();
+                        int cooldownMin = AutoRetryCooldownMinutes[Math.Min(_autoFailCountToday, AutoRetryCooldownMinutes.Length - 1)];
                         _autoFailCountToday++;
-                        _nextAutoRetryAfterUtc = DateTime.UtcNow.AddMinutes(AutoFailureCooldownMinutes);
+                        _nextAutoRetryAfterUtc = DateTime.UtcNow.AddMinutes(cooldownMin);
                         if (_autoFailCountToday >= MaxAutoAttemptsPerDay)
                         {
                             AppendLogSafe("今日自动尝试已达上限 (" + MaxAutoAttemptsPerDay + " 次)，今日不再自动弹窗打扰，可手动点击「立即签到测试」重试。");
                         }
                         else
                         {
-                            AppendLogSafe(string.Format("本次未完成签到，为避免打扰，将在 {0} 分钟后再尝试（今日第 {1}/{2} 次）。",
-                                AutoFailureCooldownMinutes, _autoFailCountToday, MaxAutoAttemptsPerDay));
+                            AppendLogSafe(string.Format("本次未完成签到，将在 {0} 分钟后自动重试（今日第 {1}/{2} 次，避开开机卡顿高峰）。",
+                                cooldownMin, _autoFailCountToday, MaxAutoAttemptsPerDay));
                         }
                     }
                     else if (res != null && res.CountsAsDoneToday)

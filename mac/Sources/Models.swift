@@ -15,7 +15,7 @@ struct AppConfig: Codable {
     var enableBackgroundWatch: Bool = true
     var dailyCheckHour: Int = 9
     var dailyCheckMinute: Int = 0
-    var waitSeconds: Int = 18
+    var waitSeconds: Int = 90
     var autoCheckUpdate: Bool = true
 
     enum CodingKeys: String, CodingKey {
@@ -43,7 +43,7 @@ struct AppConfig: Codable {
         enableBackgroundWatch = try c.decodeIfPresent(Bool.self, forKey: .enableBackgroundWatch) ?? true
         dailyCheckHour = try c.decodeIfPresent(Int.self, forKey: .dailyCheckHour) ?? 9
         dailyCheckMinute = try c.decodeIfPresent(Int.self, forKey: .dailyCheckMinute) ?? 0
-        waitSeconds = try c.decodeIfPresent(Int.self, forKey: .waitSeconds) ?? 18
+        waitSeconds = try c.decodeIfPresent(Int.self, forKey: .waitSeconds) ?? 90
         autoCheckUpdate = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdate) ?? true
     }
 }
@@ -72,7 +72,7 @@ struct CheckResult {
 }
 
 final class StorageManager {
-    static let appVersion = "1.3.3"
+    static let appVersion = "1.3.4"
 
     static var dataDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -108,7 +108,7 @@ final class StorageManager {
         if let data = try? Data(contentsOf: configURL),
            var cfg = try? JSONDecoder().decode(AppConfig.self, from: data) {
             if cfg.startupDelaySeconds < 5 { cfg.startupDelaySeconds = 25 }
-            if cfg.waitSeconds < 5 { cfg.waitSeconds = 18 }
+            if cfg.waitSeconds < 60 { cfg.waitSeconds = 90 }
             if cfg.dailyCheckHour < 0 || cfg.dailyCheckHour > 23 { cfg.dailyCheckHour = 9 }
             if cfg.dailyCheckMinute < 0 || cfg.dailyCheckMinute > 59 { cfg.dailyCheckMinute = 0 }
             return cfg
