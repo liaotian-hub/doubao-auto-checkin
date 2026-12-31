@@ -36,22 +36,19 @@ namespace DailyCheckIn
         private static readonly int[] AutoRetryCooldownMinutes = new[] { 5, 15, 30 };
 
         private NotifyIcon _trayIcon;
-        private Label _lblStatus;
-        private TextBox _txtDoubaoPath;
-        private CheckBox _chkAutoStart;
-        private NumericUpDown _numDelay;
-        private ComboBox _cmbPostAction;
-        private CheckBox _chkOncePerDay;
-        private CheckBox _chkMinToTray;
-        private CheckBox _chkBackgroundWatch;
-        private CheckBox _chkAutoUpdate;
-        private DateTimePicker _dtpDailyTime;
-        private Button _btnRun;
-        private Button _btnStop;
-        private Button _btnCheckUpdate;
-        private Button _btnCopyLog;
+        private StatusBadgeCircle _heroBadge;
+        private Label _lblHeroTitle;
+        private Label _lblHeroSub;
+        private Label _lblGuardPills;
+        private Label _lblFooterPath;
         private Label _lblLogHeader;
-        private TextBox _txtLog;
+        private ModernButton _btnRun;
+        private ModernButton _btnCheckUpdate;
+        private ModernButton _btnSettings;
+        private ModernButton _btnReset;
+        private ModernButton _btnCopyLog;
+        private ModernButton _btnOpenLogDir;
+        private RichTextBox _txtLog;
 
         public MainForm(bool isAutoStartLaunch, bool isJustUpdated)
         {
@@ -69,7 +66,7 @@ namespace DailyCheckIn
             InitializeBackgroundWatchers();
 
             _runner.OnLog += AppendLogSafe;
-            RefreshStatusLabel();
+            RefreshUiSummary();
 
             this.Load += MainForm_Load;
             this.FormClosing += MainForm_FormClosing;
@@ -95,315 +92,238 @@ namespace DailyCheckIn
 
         private void InitializeUi()
         {
-            this.Text = "豆包每日自动签到助手 v" + StorageManager.AppVersion;
-            this.Size = new Size(640, 620);
-            this.MinimumSize = new Size(600, 550);
+            this.Text = "豆包每日自动签到助手";
+            this.ClientSize = new Size(560, 480);
+            this.MinimumSize = new Size(520, 440);
             this.StartPosition = FormStartPosition.CenterScreen;
             this.Font = new Font("Microsoft YaHei UI", 9.5f);
-            this.BackColor = Color.FromArgb(247, 249, 252);
+            this.BackColor = ModernTheme.WindowBg;
             this.Icon = CreateAppIcon();
 
-            int pad = 16;
-            int y = pad;
+            int pad = 20;
+            int contentW = ClientSize.Width - pad * 2;
+            int y = 16;
 
-            // 1. Top Status Card
-            var statusPanel = new Panel
+            // 1. Hero Status Card (clean Apple / Fluent style)
+            var heroCard = new ModernCard
             {
                 Location = new Point(pad, y),
-                Size = new Size(this.ClientSize.Width - pad * 2, 68),
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-                BackColor = Color.White,
-                BorderStyle = BorderStyle.FixedSingle
-            };
-            var lblTitle = new Label
-            {
-                Text = "豆包今日签到状态",
-                Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(30, 41, 59),
-                Location = new Point(14, 10),
-                AutoSize = true
-            };
-            _lblStatus = new Label
-            {
-                Location = new Point(14, 36),
-                AutoSize = true,
-                ForeColor = Color.FromArgb(51, 65, 85)
-            };
-            statusPanel.Controls.AddRange(new Control[] { lblTitle, _lblStatus });
-            this.Controls.Add(statusPanel);
-            y += 80;
-
-            // 2. App Path Group
-            var grpApp = new GroupBox
-            {
-                Text = "豆包程序路径（发给同事会自动查找，也可手动选择）",
-                Location = new Point(pad, y),
-                Size = new Size(this.ClientSize.Width - pad * 2, 92),
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-                BackColor = Color.White
-            };
-
-            var lblPath = new Label
-            {
-                Text = "豆包路径:",
-                Location = new Point(14, 28),
-                AutoSize = true
-            };
-            _txtDoubaoPath = new TextBox
-            {
-                Text = _config.DoubaoPath,
-                Location = new Point(88, 25),
-                Width = grpApp.Width - 186,
+                Size = new Size(contentW, 134),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
             };
-            var btnBrowse = new Button
+
+            _heroBadge = new StatusBadgeCircle
             {
-                Text = "选择...",
-                Location = new Point(grpApp.Width - 88, 23),
-                Size = new Size(74, 28),
+                Location = new Point(20, 22),
+                Size = new Size(46, 46)
+            };
+
+            _lblHeroTitle = new Label
+            {
+                Text = "等待今日签到",
+                Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold),
+                ForeColor = ModernTheme.TextPrimary,
+                Location = new Point(78, 20),
+                Size = new Size(contentW - 216, 26),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+
+            _lblHeroSub = new Label
+            {
+                Text = "准备就绪",
+                Font = new Font("Microsoft YaHei UI", 9f),
+                ForeColor = ModernTheme.TextSecondary,
+                Location = new Point(79, 48),
+                Size = new Size(contentW - 216, 22),
+                AutoEllipsis = true,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+
+            _btnRun = new ModernButton
+            {
+                Text = "▶ 立即签到",
+                Variant = ModernButtonVariant.Primary,
+                CornerRadius = 10,
+                Location = new Point(contentW - 126, 26),
+                Size = new Size(106, 38),
+                Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
                 Anchor = AnchorStyles.Top | AnchorStyles.Right
             };
-            btnBrowse.Click += (s, e) => BrowseExe();
-
-            var btnAutoDetect = new Button
+            _btnRun.Click += (s, e) =>
             {
-                Text = "重新自动查找本机豆包路径",
-                Location = new Point(88, 57),
-                Size = new Size(190, 26)
-            };
-            btnAutoDetect.Click += (s, e) =>
-            {
-                string d = AppLocator.FindDoubaoExe();
-                if (!string.IsNullOrEmpty(d)) _txtDoubaoPath.Text = d;
-                SaveUiToConfig();
-                AppendLogSafe("自动查找完成 -> 豆包: " + (string.IsNullOrEmpty(d) ? "未找到，请手动选择 Doubao.exe" : d));
+                if (_isRunning)
+                {
+                    if (_cts != null) _cts.Cancel();
+                    AppendLogSafe("已请求停止当前签到任务...");
+                }
+                else
+                {
+                    StartRunAsync(forceManual: true, triggerReason: "手动测试");
+                }
             };
 
-            grpApp.Controls.AddRange(new Control[] { lblPath, _txtDoubaoPath, btnBrowse, btnAutoDetect });
-            this.Controls.Add(grpApp);
-            y += 102;
-
-            // 3. Settings Group
-            var grpSet = new GroupBox
+            var heroDivider = new Panel
             {
-                Text = "开机自启、不关机跨天签到、自动更新与窗口习惯",
-                Location = new Point(pad, y),
-                Size = new Size(this.ClientSize.Width - pad * 2, 174),
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-                BackColor = Color.White
+                Location = new Point(20, 86),
+                Size = new Size(contentW - 40, 1),
+                BackColor = ModernTheme.Divider,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
             };
 
-            _chkAutoStart = new CheckBox
+            _lblGuardPills = new Label
             {
-                Text = "开机自动签到（免管理员权限）",
-                Checked = _config.AutoStart,
-                Location = new Point(14, 26),
-                AutoSize = true
-            };
-            var lblDelay = new Label
-            {
-                Text = "开机延迟(秒):",
-                Location = new Point(242, 28),
-                AutoSize = true
-            };
-            _numDelay = new NumericUpDown
-            {
-                Minimum = 5,
-                Maximum = 180,
-                Value = Math.Max(5, Math.Min(180, _config.StartupDelaySeconds)),
-                Location = new Point(334, 24),
-                Width = 54
-            };
-            var lblPost = new Label
-            {
-                Text = "签完后:",
-                Location = new Point(402, 28),
-                AutoSize = true
-            };
-            _cmbPostAction = new ComboBox
-            {
-                DropDownStyle = ComboBoxStyle.DropDownList,
-                Location = new Point(456, 24),
-                Width = 108
-            };
-            _cmbPostAction.Items.AddRange(new object[] { "自动最小化", "保持打开", "关闭窗口" });
-            _cmbPostAction.SelectedIndex = Math.Max(0, Math.Min(2, _config.PostAction));
-
-            // New row in v1.1.0: Non-shutdown / cross-day / unlock auto check-in
-            _chkBackgroundWatch = new CheckBox
-            {
-                Text = "不关机也自动签到（次日解锁/唤醒，或每天定时巡检）",
-                Checked = _config.EnableBackgroundWatch,
-                Location = new Point(14, 62),
-                AutoSize = true
-            };
-            var lblTime = new Label
-            {
-                Text = "定时:",
-                Location = new Point(414, 64),
-                AutoSize = true
-            };
-            _dtpDailyTime = new DateTimePicker
-            {
-                Format = DateTimePickerFormat.Custom,
-                CustomFormat = "HH:mm",
-                ShowUpDown = true,
-                Location = new Point(456, 60),
-                Width = 76,
-                Value = DateTime.Today.AddHours(_config.DailyCheckHour).AddMinutes(_config.DailyCheckMinute)
+                Location = new Point(20, 99),
+                Size = new Size(contentW - 40, 22),
+                Font = new Font("Microsoft YaHei UI", 8.8f),
+                ForeColor = ModernTheme.TextSecondary,
+                AutoEllipsis = true,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
             };
 
-            _chkOncePerDay = new CheckBox
+            heroCard.Controls.AddRange(new Control[]
             {
-                Text = "每天仅自动签到一次（当天重启/解锁不重复打扰）",
-                Checked = _config.OnlyOncePerDay,
-                Location = new Point(14, 98),
-                AutoSize = true
-            };
-            _chkMinToTray = new CheckBox
-            {
-                Text = "关闭窗口隐藏到托盘",
-                Checked = _config.MinimizeToTray,
-                Location = new Point(382, 98),
-                AutoSize = true
-            };
-            _chkAutoUpdate = new CheckBox
-            {
-                Text = "自动检查更新（发现新版本自动下载并覆盖升级）",
-                Checked = _config.AutoCheckUpdate,
-                Location = new Point(14, 132),
-                AutoSize = true
-            };
-
-            EventHandler saveHandler = (s, e) => SaveUiToConfig();
-            _chkAutoStart.CheckedChanged += saveHandler;
-            _numDelay.ValueChanged += saveHandler;
-            _cmbPostAction.SelectedIndexChanged += saveHandler;
-            _chkBackgroundWatch.CheckedChanged += (s, e) =>
-            {
-                _dtpDailyTime.Enabled = _chkBackgroundWatch.Checked;
-                SaveUiToConfig();
-            };
-            _dtpDailyTime.ValueChanged += saveHandler;
-            _chkOncePerDay.CheckedChanged += saveHandler;
-            _chkMinToTray.CheckedChanged += saveHandler;
-            _chkAutoUpdate.CheckedChanged += saveHandler;
-            _dtpDailyTime.Enabled = _chkBackgroundWatch.Checked;
-
-            grpSet.Controls.AddRange(new Control[]
-            {
-                _chkAutoStart, lblDelay, _numDelay, lblPost, _cmbPostAction,
-                _chkBackgroundWatch, lblTime, _dtpDailyTime,
-                _chkOncePerDay, _chkMinToTray, _chkAutoUpdate
+                _heroBadge, _lblHeroTitle, _lblHeroSub, _btnRun, heroDivider, _lblGuardPills
             });
-            this.Controls.Add(grpSet);
-            y += 184;
+            Controls.Add(heroCard);
+            y += 148;
 
-            // 4. Action Buttons Row
-            _btnRun = new Button
+            // 2. Clean Secondary Action Row (no cluttered checkboxes!)
+            _btnSettings = new ModernButton
             {
-                Text = "▶ 立即签到测试",
+                Text = "⚙ 高级设置",
+                Variant = ModernButtonVariant.Secondary,
                 Location = new Point(pad, y),
-                Size = new Size(155, 36),
-                BackColor = Color.FromArgb(37, 99, 235),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
-                Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold)
+                Size = new Size(106, 34),
+                Font = new Font("Microsoft YaHei UI", 9f)
             };
-            _btnRun.FlatAppearance.BorderSize = 0;
-            _btnRun.Click += (s, e) => StartRunAsync(forceManual: true, triggerReason: "手动测试");
+            _btnSettings.Click += (s, e) => OpenSettingsDialog();
 
-            _btnStop = new Button
-            {
-                Text = "停止",
-                Location = new Point(pad + 165, y),
-                Size = new Size(72, 36),
-                Enabled = false
-            };
-            _btnStop.Click += (s, e) =>
-            {
-                if (_cts != null) _cts.Cancel();
-                AppendLogSafe("已请求停止当前签到任务...");
-            };
-
-            _btnCheckUpdate = new Button
+            _btnCheckUpdate = new ModernButton
             {
                 Text = "检查更新",
-                Location = new Point(pad + 247, y),
-                Size = new Size(92, 36)
+                Variant = ModernButtonVariant.Secondary,
+                Location = new Point(pad + 116, y),
+                Size = new Size(92, 34),
+                Font = new Font("Microsoft YaHei UI", 9f)
             };
             _btnCheckUpdate.Click += (s, e) => CheckAndApplyUpdateAsync(manual: true);
 
-            var btnReset = new Button
+            _btnReset = new ModernButton
             {
                 Text = "重置今日状态",
-                Location = new Point(this.ClientSize.Width - pad - 116, y),
-                Size = new Size(116, 36),
-                Anchor = AnchorStyles.Top | AnchorStyles.Right
+                Variant = ModernButtonVariant.Secondary,
+                Location = new Point(pad + 218, y),
+                Size = new Size(108, 34),
+                Font = new Font("Microsoft YaHei UI", 9f)
             };
-            btnReset.Click += (s, e) =>
+            _btnReset.Click += (s, e) =>
             {
                 _state = new CheckInState();
                 StorageManager.SaveState(_state);
                 ResetDailyAutoRetryState();
-                RefreshStatusLabel();
-                AppendLogSafe("已重置今日签到记录，下次触发时会重新执行签到。");
+                RefreshUiSummary();
+                AppendLogSafe("已重置今日签到状态，下次触发时会重新签到。");
             };
 
-            this.Controls.AddRange(new Control[] { _btnRun, _btnStop, _btnCheckUpdate, btnReset });
-            y += 46;
+            Controls.AddRange(new Control[] { _btnSettings, _btnCheckUpdate, _btnReset });
+            y += 48;
 
-            // 5. Log Feedback Header Bar
+            // 3. Modern Soft Log Card
+            var logCard = new ModernCard
+            {
+                Location = new Point(pad, y),
+                Size = new Size(contentW, ClientSize.Height - y - 36),
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
+            };
+
             _lblLogHeader = new Label
             {
-                Text = "运行日志（遇到问题可点右侧按钮一键复制反馈）",
-                Location = new Point(pad, y + 6),
-                AutoSize = true,
-                ForeColor = Color.FromArgb(71, 85, 105),
-                Font = new Font("Microsoft YaHei UI", 8.8f)
+                Text = "运行动态",
+                Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
+                ForeColor = ModernTheme.TextPrimary,
+                Location = new Point(16, 13),
+                Size = new Size(contentW - 252, 22),
+                AutoEllipsis = true,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
             };
 
-            _btnCopyLog = new Button
+            _btnCopyLog = new ModernButton
             {
-                Text = "📋 复制日志反馈",
-                Location = new Point(this.ClientSize.Width - pad - 224, y),
-                Size = new Size(124, 28),
-                Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                BackColor = Color.FromArgb(241, 245, 249),
-                FlatStyle = FlatStyle.Flat
-            };
-            _btnCopyLog.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
-            _btnCopyLog.Click += (s, e) => CopyDiagnosticReportToClipboard(showTrayTip: false);
-
-            var btnOpenLogDir = new Button
-            {
-                Text = "打开日志目录",
-                Location = new Point(this.ClientSize.Width - pad - 94, y),
-                Size = new Size(94, 28),
+                Text = "复制日志反馈",
+                Variant = ModernButtonVariant.Secondary,
+                CornerRadius = 7,
+                Location = new Point(contentW - 226, 9),
+                Size = new Size(108, 28),
+                Font = new Font("Microsoft YaHei UI", 8.5f),
                 Anchor = AnchorStyles.Top | AnchorStyles.Right
             };
-            btnOpenLogDir.Click += (s, e) =>
+            _btnCopyLog.Click += (s, e) => CopyDiagnosticReportToClipboard(showTrayTip: false);
+
+            _btnOpenLogDir = new ModernButton
+            {
+                Text = "日志目录",
+                Variant = ModernButtonVariant.Ghost,
+                CornerRadius = 7,
+                Location = new Point(contentW - 112, 9),
+                Size = new Size(96, 28),
+                Font = new Font("Microsoft YaHei UI", 8.5f),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right
+            };
+            _btnOpenLogDir.Click += (s, e) =>
             {
                 try { Process.Start("explorer.exe", StorageManager.LogDir); } catch { }
             };
 
-            this.Controls.AddRange(new Control[] { _lblLogHeader, _btnCopyLog, btnOpenLogDir });
-            y += 34;
-
-            // 6. Log Box
-            _txtLog = new TextBox
+            var logDivider = new Panel
             {
-                Multiline = true,
-                ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical,
-                Location = new Point(pad, y),
-                Size = new Size(this.ClientSize.Width - pad * 2, this.ClientSize.Height - y - pad),
-                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
-                BackColor = Color.FromArgb(15, 23, 42),
-                ForeColor = Color.FromArgb(226, 232, 240),
-                Font = new Font("Consolas", 9f)
+                Location = new Point(16, 44),
+                Size = new Size(contentW - 32, 1),
+                BackColor = ModernTheme.Divider,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
             };
-            this.Controls.Add(_txtLog);
+
+            _txtLog = new RichTextBox
+            {
+                ReadOnly = true,
+                BorderStyle = BorderStyle.None,
+                ScrollBars = RichTextBoxScrollBars.Vertical,
+                Location = new Point(16, 52),
+                Size = new Size(contentW - 32, logCard.Height - 64),
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                BackColor = ModernTheme.CardBg,
+                ForeColor = ModernTheme.LogText,
+                Font = new Font("Microsoft YaHei UI", 8.6f),
+                DetectUrls = false
+            };
+
+            logCard.Controls.AddRange(new Control[] { _lblLogHeader, _btnCopyLog, _btnOpenLogDir, logDivider, _txtLog });
+            Controls.Add(logCard);
+
+            // 4. Subtle Footer Status Line
+            _lblFooterPath = new Label
+            {
+                Location = new Point(pad + 2, ClientSize.Height - 28),
+                Size = new Size(contentW - 4, 20),
+                Font = new Font("Microsoft YaHei UI", 8.2f),
+                ForeColor = ModernTheme.TextMuted,
+                AutoEllipsis = true,
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
+            };
+            Controls.Add(_lblFooterPath);
+        }
+
+        private void OpenSettingsDialog()
+        {
+            using (var dlg = new SettingsForm(_config))
+            {
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    StorageManager.SaveConfig(_config);
+                    SyncAutoStartRegistry();
+                    RefreshUiSummary();
+                    AppendLogSafe("已保存最新设置。");
+                }
+            }
         }
 
         private void InitializeTray()
@@ -412,7 +332,7 @@ namespace DailyCheckIn
             menu.Items.Add("打开主界面", null, (s, e) => ShowMainWindow());
             menu.Items.Add("立即执行签到", null, (s, e) => StartRunAsync(forceManual: true, triggerReason: "托盘手动触发"));
             menu.Items.Add("检查更新", null, (s, e) => CheckAndApplyUpdateAsync(manual: true));
-            menu.Items.Add("📋 复制日志反馈", null, (s, e) => CopyDiagnosticReportToClipboard(showTrayTip: true));
+            menu.Items.Add("复制日志反馈", null, (s, e) => CopyDiagnosticReportToClipboard(showTrayTip: true));
             menu.Items.Add("打开日志文件夹", null, (s, e) =>
             {
                 try { Process.Start("explorer.exe", StorageManager.LogDir); } catch { }
@@ -437,13 +357,11 @@ namespace DailyCheckIn
 
         private void InitializeBackgroundWatchers()
         {
-            // 1. Cross-day periodic check timer (every 2 minutes)
             _watchTimer = new System.Windows.Forms.Timer();
             _watchTimer.Interval = 2 * 60 * 1000;
             _watchTimer.Tick += WatchTimer_Tick;
             _watchTimer.Start();
 
-            // 2. Listen for Windows unlock & sleep/hibernate resume events
             try
             {
                 SystemEvents.SessionSwitch += SystemEvents_SessionSwitch;
@@ -476,17 +394,13 @@ namespace DailyCheckIn
         private void SystemEvents_SessionSwitch(object sender, SessionSwitchEventArgs e)
         {
             if (e.Reason == SessionSwitchReason.SessionUnlock || e.Reason == SessionSwitchReason.SessionLogon)
-            {
                 HandleWakeOrUnlockEvent("检测到系统解锁");
-            }
         }
 
         private void SystemEvents_PowerModeChanged(object sender, PowerModeChangedEventArgs e)
         {
             if (e.Mode == PowerModes.Resume)
-            {
                 HandleWakeOrUnlockEvent("检测到电脑从睡眠/休眠唤醒");
-            }
         }
 
         private void HandleWakeOrUnlockEvent(string reason)
@@ -498,15 +412,10 @@ namespace DailyCheckIn
             {
                 _lastObservedDate = today;
                 ResetDailyAutoRetryState();
-                RefreshStatusLabel();
+                RefreshUiSummary();
             }
 
-            // Avoid triggering in the middle of the night (00:00 - 05:59) if someone briefly wakes PC
-            if (DateTime.Now.Hour < 6)
-            {
-                return;
-            }
-
+            if (DateTime.Now.Hour < 6) return;
             if (!CanAutoTriggerNow(today)) return;
 
             lock (_triggerLock)
@@ -550,11 +459,10 @@ namespace DailyCheckIn
             {
                 _lastObservedDate = today;
                 ResetDailyAutoRetryState();
-                RefreshStatusLabel();
+                RefreshUiSummary();
                 AppendLogSafe("已跨入新的一天 (" + today + ")，等待解锁或到达定时时间后自动签到。");
             }
 
-            // Daily background auto-update check (at most once per day)
             if (_config.AutoCheckUpdate && _lastUpdateCheckDate != today && NativeWin32.IsNetworkConnected())
             {
                 _lastUpdateCheckDate = today;
@@ -564,12 +472,10 @@ namespace DailyCheckIn
             if (!_config.EnableBackgroundWatch) return;
             if (!CanAutoTriggerNow(today)) return;
 
-            // Check whether current time has reached the configured daily check-in time
             DateTime now = DateTime.Now;
             DateTime targetToday = DateTime.Today.AddHours(_config.DailyCheckHour).AddMinutes(_config.DailyCheckMinute);
             if (now < targetToday) return;
 
-            // Only trigger when desktop is unlocked and network is connected
             if (!NativeWin32.IsDesktopUnlocked() || !NativeWin32.IsNetworkConnected()) return;
 
             StartRunAsync(forceManual: false, triggerReason: string.Format("跨天定时巡检({0:D2}:{1:D2})", _config.DailyCheckHour, _config.DailyCheckMinute));
@@ -579,15 +485,9 @@ namespace DailyCheckIn
         {
             if (_isRunning) return false;
             if (_config.OnlyOncePerDay && _state.LastDate == today) return false;
-
-            if (_autoRetryDate != today)
-            {
-                ResetDailyAutoRetryState();
-            }
-
+            if (_autoRetryDate != today) ResetDailyAutoRetryState();
             if (_autoFailCountToday >= MaxAutoAttemptsPerDay) return false;
             if (DateTime.UtcNow < _nextAutoRetryAfterUtc) return false;
-
             return true;
         }
 
@@ -604,7 +504,7 @@ namespace DailyCheckIn
             using (var g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var br = new SolidBrush(Color.FromArgb(37, 99, 235)))
+                using (var br = new SolidBrush(ModernTheme.Primary))
                 {
                     g.FillEllipse(br, 2, 2, 28, 28);
                 }
@@ -618,22 +518,16 @@ namespace DailyCheckIn
 
         private void MainForm_Load(object sender, EventArgs e)
         {
-            AppendLogSafe(string.Format("豆包签到助手 v{0} 已启动。OCR 状态：{1} | 跨天守护：{2}（每日 {3:D2}:{4:D2} 及解锁）| 自动更新：{5}",
+            ModernTheme.ApplyWin11Chrome(this);
+
+            AppendLogSafe(string.Format("豆包签到助手 v{0} 已就绪（Windows 原生 OCR：{1}）",
                 StorageManager.AppVersion,
-                RecognitionEngine.IsOcrAvailable() ? "Windows 原生中文 OCR 已就绪" : "不可用",
-                _config.EnableBackgroundWatch ? "已开启" : "已关闭",
-                _config.DailyCheckHour,
-                _config.DailyCheckMinute,
-                _config.AutoCheckUpdate ? "已开启" : "已关闭"));
+                RecognitionEngine.IsOcrAvailable() ? "正常" : "不可用"));
 
             if (_isJustUpdated)
             {
                 AppendLogSafe("🎉 已自动更新至最新版本 v" + StorageManager.AppVersion + "！");
-                try
-                {
-                    _trayIcon.ShowBalloonTip(4000, "豆包每日自动签到助手", "已自动更新至最新版本 v" + StorageManager.AppVersion + "！", ToolTipIcon.Info);
-                }
-                catch { }
+                ShowTrayInfo("已自动更新至最新版本 v" + StorageManager.AppVersion + "！", ToolTipIcon.Info);
             }
 
             if (_isAutoStartLaunch)
@@ -644,7 +538,6 @@ namespace DailyCheckIn
                 BeginStartupAutoCheckIn();
             }
 
-            // Schedule a gentle startup update check after 12s
             if (_config.AutoCheckUpdate)
             {
                 Task.Run(() =>
@@ -666,7 +559,7 @@ namespace DailyCheckIn
             {
                 e.Cancel = true;
                 this.Hide();
-                _trayIcon.ShowBalloonTip(2500, "豆包每日自动签到助手", "已隐藏到右下角托盘。无论明天是否关机，解锁或到点后都会自动签到。", ToolTipIcon.Info);
+                ShowTrayInfo("已隐藏到右下角托盘继续守护，明天自动签到不受影响。", ToolTipIcon.Info);
                 return;
             }
             UnhookBackgroundWatchers();
@@ -676,7 +569,7 @@ namespace DailyCheckIn
 
         public void ShowMainWindow()
         {
-            RefreshStatusLabel();
+            RefreshUiSummary();
             this.ShowInTaskbar = true;
             this.Show();
             if (this.WindowState == FormWindowState.Minimized)
@@ -684,53 +577,55 @@ namespace DailyCheckIn
             this.Activate();
         }
 
-        private void BrowseExe()
-        {
-            using (var dlg = new OpenFileDialog())
-            {
-                dlg.Title = "选择豆包主程序 (Doubao.exe)";
-                dlg.Filter = "可执行文件 (*.exe)|*.exe|所有文件 (*.*)|*.*";
-                if (dlg.ShowDialog(this) == DialogResult.OK)
-                {
-                    _txtDoubaoPath.Text = dlg.FileName;
-                    SaveUiToConfig();
-                }
-            }
-        }
-
-        private void SaveUiToConfig()
-        {
-            _config.DoubaoPath = _txtDoubaoPath.Text.Trim();
-            _config.AutoStart = _chkAutoStart.Checked;
-            _config.StartupDelaySeconds = (int)_numDelay.Value;
-            _config.PostAction = _cmbPostAction.SelectedIndex;
-            _config.OnlyOncePerDay = _chkOncePerDay.Checked;
-            _config.MinimizeToTray = _chkMinToTray.Checked;
-            _config.EnableBackgroundWatch = _chkBackgroundWatch.Checked;
-            _config.DailyCheckHour = _dtpDailyTime.Value.Hour;
-            _config.DailyCheckMinute = _dtpDailyTime.Value.Minute;
-            _config.AutoCheckUpdate = _chkAutoUpdate.Checked;
-            StorageManager.SaveConfig(_config);
-            SyncAutoStartRegistry();
-        }
-
-        private void RefreshStatusLabel()
+        private void RefreshUiSummary()
         {
             if (this.InvokeRequired)
             {
-                this.BeginInvoke(new Action(RefreshStatusLabel));
+                this.BeginInvoke(new Action(RefreshUiSummary));
                 return;
             }
-            string today = StorageManager.TodayString();
-            bool done = _state.LastDate == today;
-            string pendingHint = (_autoRetryDate == today && _autoFailCountToday > 0 && !string.IsNullOrWhiteSpace(_state.LastMessage))
-                ? _state.LastMessage
-                : "等待开机/解锁/定时触发或点击测试";
 
-            _lblStatus.Text = done
-                ? "✅ 今日已完成签到（" + _state.LastMessage + "）"
-                : "⏳ 今日待签到（" + pendingHint + "）";
-            _lblStatus.ForeColor = done ? Color.FromArgb(22, 163, 74) : Color.FromArgb(180, 83, 9);
+            string today = StorageManager.TodayString();
+            bool done = (_state.LastDate == today);
+
+            if (_isRunning)
+            {
+                _heroBadge.VisualState = HeroVisualState.Running;
+                _lblHeroTitle.Text = "正在执行自动签到...";
+                _lblHeroTitle.ForeColor = ModernTheme.Primary;
+                _lblHeroSub.Text = "请稍候，完成后将自动最小化豆包窗口";
+            }
+            else if (done)
+            {
+                _heroBadge.VisualState = HeroVisualState.Done;
+                _lblHeroTitle.Text = "今日已完成签到";
+                _lblHeroTitle.ForeColor = ModernTheme.TextPrimary;
+                _lblHeroSub.Text = string.IsNullOrWhiteSpace(_state.LastMessage) ? "已确认领完今日免费额度" : _state.LastMessage;
+            }
+            else
+            {
+                _heroBadge.VisualState = HeroVisualState.Pending;
+                _lblHeroTitle.Text = "等待今日自动签到";
+                _lblHeroTitle.ForeColor = ModernTheme.TextPrimary;
+                string hint = (_autoRetryDate == today && _autoFailCountToday > 0 && !string.IsNullOrWhiteSpace(_state.LastMessage))
+                    ? _state.LastMessage
+                    : "将在开机、解锁或到达定时时间后自动完成";
+                _lblHeroSub.Text = hint;
+            }
+
+            string[] postNames = new[] { "签完最小化", "签完保持打开", "签完关闭窗口" };
+            string postDesc = (_config.PostAction >= 0 && _config.PostAction < postNames.Length) ? postNames[_config.PostAction] : "签完最小化";
+            string guardText = string.Format("● {0}   ·   ● {1}   ·   ● {2}   ·   ● {3}",
+                _config.AutoStart ? "开机自启" : "未开机自启",
+                _config.EnableBackgroundWatch ? string.Format("每日 {0:D2}:{1:D2} / 解锁守护", _config.DailyCheckHour, _config.DailyCheckMinute) : "跨天守护已关",
+                postDesc,
+                _config.AutoCheckUpdate ? "自动更新" : "手动更新");
+            _lblGuardPills.Text = guardText;
+
+            bool hasExe = !string.IsNullOrWhiteSpace(_config.DoubaoPath) && File.Exists(_config.DoubaoPath);
+            _lblFooterPath.Text = string.Format("v{0}  ·  豆包：{1}",
+                StorageManager.AppVersion,
+                hasExe ? _config.DoubaoPath : "未自动识别（请点「⚙ 高级设置」指定）");
         }
 
         private void AppendLogSafe(string msg)
@@ -741,7 +636,22 @@ namespace DailyCheckIn
                 _txtLog.BeginInvoke(new Action<string>(AppendLogSafe), msg);
                 return;
             }
-            _txtLog.AppendText(string.Format("[{0}] {1}{2}", DateTime.Now.ToString("HH:mm:ss"), msg, Environment.NewLine));
+
+            string ts = DateTime.Now.ToString("HH:mm:ss");
+            _txtLog.SelectionStart = _txtLog.TextLength;
+            _txtLog.SelectionLength = 0;
+            _txtLog.SelectionColor = ModernTheme.TextMuted;
+            _txtLog.AppendText(ts + "  ");
+
+            Color msgColor = ModernTheme.LogText;
+            if (msg.Contains("✅") || msg.Contains("🎉")) msgColor = ModernTheme.Success;
+            else if (msg.Contains("❌")) msgColor = ModernTheme.Danger;
+            else if (msg.Contains("⚠️") || msg.Contains("💡")) msgColor = ModernTheme.Warning;
+            else if (msg.Contains("⚡") || msg.Contains("🎯") || msg.Contains("🚀")) msgColor = ModernTheme.Primary;
+
+            _txtLog.SelectionColor = msgColor;
+            _txtLog.AppendText(msg + Environment.NewLine);
+            _txtLog.ScrollToCaret();
         }
 
         private void SetButtonsRunning(bool running)
@@ -752,8 +662,11 @@ namespace DailyCheckIn
                 return;
             }
             _isRunning = running;
-            _btnRun.Enabled = !running;
-            _btnStop.Enabled = running;
+            _btnRun.Text = running ? "■ 停止签到" : "▶ 立即签到";
+            _btnRun.Variant = running ? ModernButtonVariant.Danger : ModernButtonVariant.Primary;
+            _btnSettings.Enabled = !running;
+            _btnReset.Enabled = !running;
+            RefreshUiSummary();
         }
 
         private void BeginStartupAutoCheckIn()
@@ -767,7 +680,7 @@ namespace DailyCheckIn
                     return;
                 }
 
-                AppendLogSafe("开机自启模式：等待桌面解锁与网络就绪...");
+                AppendLogSafe("开机自启：等待桌面解锁与网络就绪...");
                 var waitSw = Stopwatch.StartNew();
                 while ((!NativeWin32.IsDesktopUnlocked() || !NativeWin32.IsNetworkConnected()) && waitSw.Elapsed.TotalSeconds < 180)
                 {
@@ -796,7 +709,6 @@ namespace DailyCheckIn
                 return;
             }
 
-            SaveUiToConfig();
             SetButtonsRunning(true);
             _cts = new CancellationTokenSource();
             var token = _cts.Token;
@@ -809,11 +721,10 @@ namespace DailyCheckIn
                     var res = _runner.RunDoubao(_config, _state, forceManual, token);
                     if (!forceManual && res != null && res.Status == CheckResultStatus.UserDismissed)
                     {
-                        // User explicitly closed/minimized Doubao -> stop bothering them for the rest of today!
                         string today = StorageManager.TodayString();
                         if (_autoRetryDate != today) ResetDailyAutoRetryState();
                         _autoFailCountToday = MaxAutoAttemptsPerDay;
-                        AppendLogSafe("已尊重你的操作，今天不再自动弹出豆包（如需补签可手动点击「立即签到测试」）。");
+                        AppendLogSafe("已尊重你的操作，今天不再自动弹出豆包（如需补签可手动点「立即签到」）。");
                     }
                     else if (!forceManual && res != null && !res.CountsAsDoneToday && res.Status != CheckResultStatus.Skipped)
                     {
@@ -824,11 +735,11 @@ namespace DailyCheckIn
                         _nextAutoRetryAfterUtc = DateTime.UtcNow.AddMinutes(cooldownMin);
                         if (_autoFailCountToday >= MaxAutoAttemptsPerDay)
                         {
-                            AppendLogSafe("今日自动尝试已达上限 (" + MaxAutoAttemptsPerDay + " 次)，今日不再自动弹窗打扰，可手动点击「立即签到测试」重试。");
+                            AppendLogSafe("今日自动尝试已达上限 (" + MaxAutoAttemptsPerDay + " 次)，今日不再自动打扰。");
                         }
                         else
                         {
-                            AppendLogSafe(string.Format("本次未完成签到，将在 {0} 分钟后自动重试（今日第 {1}/{2} 次，避开开机卡顿高峰）。",
+                            AppendLogSafe(string.Format("本次未完成签到，将在 {0} 分钟后自动重试（第 {1}/{2} 次）。",
                                 cooldownMin, _autoFailCountToday, MaxAutoAttemptsPerDay));
                         }
                     }
@@ -837,12 +748,12 @@ namespace DailyCheckIn
                         ResetDailyAutoRetryState();
                     }
 
-                    RefreshStatusLabel();
                     ShowSummaryBalloon(res);
                 }
                 catch (Exception ex)
                 {
-                    AppendLogSafe("执行异常：" + ex.Message);
+                    AppendLogSafe("❌ 执行异常：" + ex.Message);
+                    UpdateLogFeedbackBanner(true);
                 }
                 finally
                 {
@@ -862,21 +773,14 @@ namespace DailyCheckIn
             else if (res.Status == CheckResultStatus.Failed) { icon = "❌"; hasIssue = true; }
 
             string summary = icon + " 豆包：" + res.Message;
-            AppendLogSafe("------ 本次结果 ------ " + summary);
+            AppendLogSafe("结果：" + summary);
             UpdateLogFeedbackBanner(hasIssue);
             if (hasIssue)
             {
-                AppendLogSafe("💡 如需反馈问题，请点击上方「📋 复制日志反馈」按钮，直接粘贴发给开发者即可精准排查。");
+                AppendLogSafe("💡 如遇问题，请点击上方「复制日志反馈」直接粘贴发给开发者排查。");
             }
-            try
-            {
-                _trayIcon.ShowBalloonTip(
-                    5000,
-                    "豆包每日自动签到助手",
-                    hasIssue ? (summary + "\n（右键托盘可一键复制日志反馈）") : summary,
-                    hasIssue ? ToolTipIcon.Warning : ToolTipIcon.Info);
-            }
-            catch { }
+            ShowTrayInfo(hasIssue ? (summary + "\n（右键托盘可一键复制日志反馈）") : summary,
+                hasIssue ? ToolTipIcon.Warning : ToolTipIcon.Info);
         }
 
         private void UpdateLogFeedbackBanner(bool hasIssue)
@@ -889,13 +793,13 @@ namespace DailyCheckIn
             }
             if (hasIssue)
             {
-                _lblLogHeader.Text = "⚠️ 检测到异常/未完成，可点右侧「📋 复制日志反馈」发给开发者排查";
-                _lblLogHeader.ForeColor = Color.FromArgb(180, 83, 9);
+                _lblLogHeader.Text = "⚠️ 检测到异常 · 可点右侧复制日志反馈";
+                _lblLogHeader.ForeColor = ModernTheme.Warning;
             }
             else
             {
-                _lblLogHeader.Text = "运行日志（遇到问题可点右侧按钮一键复制反馈）";
-                _lblLogHeader.ForeColor = Color.FromArgb(71, 85, 105);
+                _lblLogHeader.Text = "运行动态";
+                _lblLogHeader.ForeColor = ModernTheme.TextPrimary;
             }
         }
 
@@ -925,18 +829,18 @@ namespace DailyCheckIn
                 string report = StorageManager.BuildDiagnosticReport(_config, _state, _txtLog != null ? _txtLog.Text : "", env);
                 Clipboard.SetText(report);
 
-                AppendLogSafe("✅ 已复制完整诊断日志（含版本号/系统环境/最近 80 行脱敏日志）到剪贴板，直接粘贴发送即可！");
+                AppendLogSafe("✅ 已复制脱敏诊断日志到剪贴板，直接粘贴发送即可排查问题！");
 
                 if (_btnCopyLog != null && !_btnCopyLog.IsDisposed)
                 {
-                    _btnCopyLog.Text = "✅ 已复制反馈！";
+                    _btnCopyLog.Text = "✓ 已复制";
                     var resetTimer = new System.Windows.Forms.Timer { Interval = 2500 };
                     resetTimer.Tick += (s, e) =>
                     {
                         resetTimer.Stop();
                         resetTimer.Dispose();
                         if (_btnCopyLog != null && !_btnCopyLog.IsDisposed)
-                            _btnCopyLog.Text = "📋 复制日志反馈";
+                            _btnCopyLog.Text = "复制日志反馈";
                     };
                     resetTimer.Start();
                 }
@@ -948,7 +852,7 @@ namespace DailyCheckIn
             }
             catch (Exception ex)
             {
-                AppendLogSafe("复制日志失败：" + ex.Message);
+                AppendLogSafe("❌ 复制日志失败：" + ex.Message);
             }
         }
 
@@ -966,13 +870,13 @@ namespace DailyCheckIn
             {
                 try
                 {
-                    if (manual) AppendLogSafe("正在检查 GitHub 最新版本（当前 v" + StorageManager.AppVersion + "）...");
+                    if (manual) AppendLogSafe("正在检查最新版本（当前 v" + StorageManager.AppVersion + "）...");
                     var res = AutoUpdater.CheckForUpdate(StorageManager.AppVersion);
                     if (!res.Success)
                     {
                         if (manual)
                         {
-                            AppendLogSafe("检查更新失败：" + res.ErrorMessage);
+                            AppendLogSafe("⚠️ 检查更新失败：" + res.ErrorMessage);
                             ShowTrayInfo("检查更新失败，请检查网络连接。", ToolTipIcon.Warning);
                         }
                         else
@@ -986,7 +890,7 @@ namespace DailyCheckIn
                     {
                         if (manual)
                         {
-                            AppendLogSafe("✅ 当前已是最新版本 v" + StorageManager.AppVersion + "（远程最新 v" + res.LatestVersion + "）。");
+                            AppendLogSafe("✅ 当前已是最新版本 v" + StorageManager.AppVersion + "。");
                             ShowTrayInfo("当前已是最新版本 v" + StorageManager.AppVersion + "。", ToolTipIcon.Info);
                         }
                         else
@@ -996,14 +900,13 @@ namespace DailyCheckIn
                         return;
                     }
 
-                    AppendLogSafe(string.Format("🚀 发现新版本 v{0}（当前 v{1}），正在自动下载并覆盖升级...", res.LatestVersion, StorageManager.AppVersion));
-                    ShowTrayInfo("发现新版本 v" + res.LatestVersion + "，正在后台下载并自动更新...", ToolTipIcon.Info);
+                    AppendLogSafe(string.Format("🚀 发现新版本 v{0}（当前 v{1}），正在后台下载并覆盖升级...", res.LatestVersion, StorageManager.AppVersion));
+                    ShowTrayInfo("发现新版本 v" + res.LatestVersion + "，正在下载并自动升级...", ToolTipIcon.Info);
 
                     if (manual) SetUpdateButtonState(false, "下载中...");
                     string newExePath = AutoUpdater.DownloadNewExe(res.DownloadUrl, res.AssetName, res.ChecksumsUrl, StorageManager.AppVersion);
-                    AppendLogSafe("✅ 新版本下载并校验通过，准备覆盖旧版本并自动重启...");
+                    AppendLogSafe("✅ 新版本校验通过，正在覆盖升级并自动重启...");
 
-                    // If a check-in run is currently active, wait for it to finish before restarting
                     var waitSw = Stopwatch.StartNew();
                     while (_isRunning && waitSw.Elapsed.TotalSeconds < 60)
                     {
@@ -1013,7 +916,6 @@ namespace DailyCheckIn
                     bool restartSilent = !manual && !this.Visible;
                     if (AutoUpdater.LaunchSelfReplaceAndRestart(newExePath, Application.ExecutablePath, restartSilent))
                     {
-                        AppendLogSafe("正在退出旧版本以完成覆盖升级...");
                         this.BeginInvoke(new Action(() =>
                         {
                             _reallyExit = true;
@@ -1029,7 +931,7 @@ namespace DailyCheckIn
                 }
                 catch (Exception ex)
                 {
-                    AppendLogSafe("自动更新出错：" + ex.Message);
+                    AppendLogSafe("❌ 自动更新出错：" + ex.Message);
                     if (manual) ShowTrayInfo("更新失败：" + ex.Message, ToolTipIcon.Warning);
                 }
                 finally
