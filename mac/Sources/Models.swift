@@ -72,7 +72,7 @@ struct CheckResult {
 }
 
 final class StorageManager {
-    static let appVersion = "1.4.0"
+    static let appVersion = "1.4.1"
 
     static var dataDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!

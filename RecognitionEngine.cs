@@ -249,44 +249,45 @@ namespace DailyCheckIn
                 System.Windows.Rect dailyRect = System.Windows.Rect.Empty;
                 bool sawIncentiveDoc = false;
 
-                int limit = Math.Min(all.Count, 1200);
-                var buttons = new List<Tuple<AutomationElement, string, bool, System.Windows.Rect>>();
-
-                for (int i = 0; i < limit; i++)
+                // Direct fast lookup for "每日签到" anywhere in the tree (never truncated by chat history length!)
+                try
                 {
-                    AutomationElement el = null;
-                    try { el = all[i]; } catch { continue; }
-                    if (el == null) continue;
-
-                    string name = "";
-                    ControlType ct = null;
-                    System.Windows.Rect rect = System.Windows.Rect.Empty;
-                    bool enabled = true;
-                    try
+                    var dailyCond = new PropertyCondition(AutomationElement.NameProperty, "每日签到");
+                    var foundDaily = root.FindFirst(TreeScope.Descendants, dailyCond);
+                    if (foundDaily != null)
                     {
-                        name = CleanText(el.Current.Name);
-                        ct = el.Current.ControlType;
-                        rect = el.Current.BoundingRectangle;
-                        enabled = el.Current.IsEnabled;
+                        var r = foundDaily.Current.BoundingRectangle;
+                        if (!r.IsEmpty)
+                        {
+                            dailySignLabel = foundDaily;
+                            dailyRect = r;
+                            sawIncentiveDoc = true;
+                        }
                     }
-                    catch { continue; }
+                }
+                catch { }
 
-                    if (string.IsNullOrEmpty(name)) continue;
-
-                    if (name.Contains("免费用豆包工作") || name.Contains("做任务领额度") || name.Contains("累计获得额度"))
+                var buttons = new List<Tuple<AutomationElement, string, bool, System.Windows.Rect>>();
+                var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
+                var btnEls = root.FindAll(TreeScope.Descendants, btnCond);
+                if (btnEls != null)
+                {
+                    for (int i = 0; i < btnEls.Count; i++)
                     {
-                        sawIncentiveDoc = true;
-                    }
-
-                    if (name == "每日签到" && ct == ControlType.Text && !rect.IsEmpty)
-                    {
-                        dailySignLabel = el;
-                        dailyRect = rect;
-                    }
-
-                    if (ct == ControlType.Button && !rect.IsEmpty && rect.Width > 10 && rect.Height > 10)
-                    {
-                        buttons.Add(Tuple.Create(el, name, enabled, rect));
+                        AutomationElement el = null;
+                        try { el = btnEls[i]; } catch { continue; }
+                        if (el == null) continue;
+                        try
+                        {
+                            string name = CleanText(el.Current.Name);
+                            var rect = el.Current.BoundingRectangle;
+                            bool enabled = el.Current.IsEnabled;
+                            if (!string.IsNullOrEmpty(name) && !rect.IsEmpty && rect.Width > 10 && rect.Height > 10)
+                            {
+                                buttons.Add(Tuple.Create(el, name, enabled, rect));
+                            }
+                        }
+                        catch { }
                     }
                 }
 
@@ -361,8 +362,7 @@ namespace DailyCheckIn
                 AutomationElement best = null;
                 double bestScore = -1;
 
-                int limit = Math.Min(buttons.Count, 350);
-                for (int i = 0; i < limit; i++)
+                for (int i = 0; i < buttons.Count; i++)
                 {
                     AutomationElement el = null;
                     try { el = buttons[i]; } catch { continue; }
@@ -398,6 +398,7 @@ namespace DailyCheckIn
 
         /// <summary>
         /// Searches the main Doubao window and any visible popup windows owned by Doubao for a menu item by text.
+        /// Uses native UIA PropertyCondition first so React Portal menus appended at the end of DOM are NEVER truncated!
         /// </summary>
         public static AutomationElement FindMenuItemInDoubao(IntPtr mainHwnd, string[] keywords, out Point centerPoint)
         {
@@ -409,11 +410,41 @@ namespace DailyCheckIn
                 {
                     var root = AutomationElement.FromHandle(h);
                     if (root == null) continue;
-                    var all = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+
+                    // 1. Fast exact C++ UIA lookup (searches full tree without any count truncation)
+                    foreach (var kw in keywords)
+                    {
+                        var exactCond = new PropertyCondition(AutomationElement.NameProperty, kw);
+                        var matches = root.FindAll(TreeScope.Descendants, exactCond);
+                        if (matches != null)
+                        {
+                            // Search from back to front so freshly appended React Portal popup menu wins over older elements
+                            for (int i = matches.Count - 1; i >= 0; i--)
+                            {
+                                try
+                                {
+                                    var el = matches[i];
+                                    var r = el.Current.BoundingRectangle;
+                                    if (!r.IsEmpty && r.Width >= 20 && r.Height >= 12)
+                                    {
+                                        centerPoint = new Point((int)Math.Round(r.Left + r.Width / 2.0), (int)Math.Round(r.Top + r.Height / 2.0));
+                                        return el;
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+                    }
+
+                    // 2. Fallback: scan menu items / buttons / text from the END of the tree (where React Portals mount)
+                    var typeCond = new OrCondition(
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem),
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+                    var all = root.FindAll(TreeScope.Descendants, typeCond);
                     if (all == null) continue;
 
-                    int limit = Math.Min(all.Count, 500);
-                    for (int i = 0; i < limit; i++)
+                    for (int i = all.Count - 1; i >= 0; i--)
                     {
                         AutomationElement el = null;
                         try { el = all[i]; } catch { continue; }
@@ -460,8 +491,7 @@ namespace DailyCheckIn
                 var buttons = root.FindAll(TreeScope.Descendants, cond);
                 if (buttons == null) return false;
 
-                int limit = Math.Min(buttons.Count, 400);
-                for (int i = 0; i < limit; i++)
+                for (int i = buttons.Count - 1; i >= 0; i--)
                 {
                     AutomationElement el = null;
                     try { el = buttons[i]; } catch { continue; }

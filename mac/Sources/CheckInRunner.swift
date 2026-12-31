@@ -112,6 +112,7 @@ final class CheckInRunner {
         let cardGraceAfterUiReadySeconds: Double = wasAlreadyRunning ? 4.0 : 12.0
         let scanStart = Date()
         var uiReadyTime: Date?
+        var incentiveAlreadyTried = false
         var scanCount = 0
 
         while Date().timeIntervalSince(scanStart) < maxWaitSeconds {
@@ -235,6 +236,7 @@ final class CheckInRunner {
                 return pending(&state, today, "已点击，但按钮仍在，请在豆包内确认")
             } else {
                 if let readyAt = uiReadyTime, Date().timeIntervalSince(readyAt) >= cardGraceAfterUiReadySeconds {
+                    incentiveAlreadyTried = true
                     log("🔍 左下角未弹出签到卡片，正在自动打开「免费用豆包工作」核验官方真实签到状态...")
                     if let verified = verifyOrCheckInViaIncentivePage(app: app, win: win, state: &state, today: today, postAction: postAction) {
                         return verified
@@ -252,7 +254,7 @@ final class CheckInRunner {
             sleepCancellable(interval)
         }
 
-        if !cancelRequested && !MacAutomation.isScreenLocked() && !app.isHidden && !app.isTerminated {
+        if !incentiveAlreadyTried && !cancelRequested && !MacAutomation.isScreenLocked() && !app.isHidden && !app.isTerminated {
             if let curWin = MacAutomation.findMainWindow(for: app.processIdentifier),
                let verified = verifyOrCheckInViaIncentivePage(app: app, win: curWin, state: &state, today: today, postAction: postAction) {
                 return verified
@@ -282,20 +284,26 @@ final class CheckInRunner {
                 log("ℹ️ 未找到左下角头像按钮，无法打开官方任务页核验。")
                 return nil
             }
-            if !RecognitionEngine.tryPressAxElement(profileEl) {
-                _ = MacAutomation.tryClick(profilePt, app: app, in: win, cancelled: { self.cancelRequested })
+            let menuKeywords = ["免费用豆包工作", "免费用豆包", "免费领额度"]
+            var menuMatch: (AXUIElement, CGPoint)?
+            if RecognitionEngine.tryPressAxElement(profileEl) {
+                sleepCancellable(0.6)
+                menuMatch = RecognitionEngine.findMenuItemInDoubao(pid: pid, keywords: menuKeywords)
             }
-            sleepCancellable(0.9)
+            if menuMatch == nil {
+                _ = MacAutomation.tryClick(profilePt, app: app, in: win, cancelled: { self.cancelRequested })
+                sleepCancellable(0.8)
+                menuMatch = RecognitionEngine.findMenuItemInDoubao(pid: pid, keywords: menuKeywords)
+            }
 
-            guard let (menuEl, menuPt) = RecognitionEngine.findMenuItemInDoubao(
-                pid: pid, keywords: ["免费用豆包工作", "免费用豆包", "免费领额度"]) else {
+            guard let (menuEl, menuPt) = menuMatch else {
                 log("ℹ️ 展开菜单中未找到「免费用豆包工作」入口（可能未登录或无活动入口）。")
                 return nil
             }
 
             log("📋 已找到入口「免费用豆包工作」，正在打开核验今日签到状态...")
-            if !RecognitionEngine.tryPressAxElement(menuEl) {
-                _ = MacAutomation.tryClick(menuPt, app: app, in: win, cancelled: { self.cancelRequested })
+            if !MacAutomation.tryClick(menuPt, app: app, in: win, refocus: false, cancelled: { self.cancelRequested }) {
+                _ = RecognitionEngine.tryPressAxElement(menuEl)
             }
             openedByUs = true
 

@@ -207,8 +207,8 @@ enum RecognitionEngine {
         let rootWin = winObj as! AXUIElement
         var queue: [(AXUIElement, Int)] = [(rootWin, 0)]
         var visited = 0
-        let maxVisit = 1100
-        let maxDepth = 18
+        let maxVisit = 2500
+        let maxDepth = 20
 
         var dailyRect: CGRect?
         var sawIncentiveDoc = false
@@ -342,7 +342,7 @@ enum RecognitionEngine {
         for root in roots {
             var queue: [(AXUIElement, Int)] = [(root, 0)]
             var visited = 0
-            while !queue.isEmpty && visited < 500 {
+            while !queue.isEmpty && visited < 2000 {
                 let (el, depth) = queue.removeFirst()
                 visited += 1
                 let title = cleanText(copyStringAttr(el, kAXTitleAttribute as CFString))

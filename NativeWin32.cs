@@ -481,6 +481,20 @@ namespace DailyCheckIn
 
         public static bool TryClick(IntPtr hWnd, Point point, CancellationToken token, out string failReason)
         {
+            return TryClickInternal(hWnd, point, token, true, out failReason);
+        }
+
+        /// <summary>
+        /// Clicks a point belonging to Doubao (such as an already-open popup menu item) WITHOUT calling
+        /// BringToFront / Alt key, because sending Alt or refocusing the main window dismisses popup menus!
+        /// </summary>
+        public static bool TryClickPopupItem(IntPtr hWnd, Point point, CancellationToken token, out string failReason)
+        {
+            return TryClickInternal(hWnd, point, token, false, out failReason);
+        }
+
+        private static bool TryClickInternal(IntPtr hWnd, Point point, CancellationToken token, bool bringToFrontFirst, out string failReason)
+        {
             failReason = "";
             if (token.IsCancellationRequested || !IsDesktopUnlocked())
             {
@@ -499,18 +513,21 @@ namespace DailyCheckIn
             bool hasOrig = GetCursorPos(out orig);
             POINT target = new POINT { X = point.X, Y = point.Y };
 
-            BringToFront(hWnd);
-            if (token.WaitHandle.WaitOne(120)) { failReason = "已取消"; return false; }
+            if (bringToFrontFirst)
+            {
+                BringToFront(hWnd);
+                if (token.WaitHandle.WaitOne(120)) { failReason = "已取消"; return false; }
 
-            if (!IsWindowReadyForAction(hWnd, out bounds))
-            {
-                failReason = "豆包窗口已隐藏或最小化";
-                return false;
-            }
-            if (point.X < bounds.Left || point.X > bounds.Right || point.Y < bounds.Top || point.Y > bounds.Bottom)
-            {
-                failReason = string.Format("目标点({0},{1})超出窗口范围({2},{3},{4}x{5})", point.X, point.Y, bounds.Left, bounds.Top, bounds.Width, bounds.Height);
-                return false;
+                if (!IsWindowReadyForAction(hWnd, out bounds))
+                {
+                    failReason = "豆包窗口已隐藏或最小化";
+                    return false;
+                }
+                if (point.X < bounds.Left || point.X > bounds.Right || point.Y < bounds.Top || point.Y > bounds.Bottom)
+                {
+                    failReason = string.Format("目标点({0},{1})超出窗口范围({2},{3},{4}x{5})", point.X, point.Y, bounds.Left, bounds.Top, bounds.Width, bounds.Height);
+                    return false;
+                }
             }
 
             // Safety check: confirm the target screen point belongs to Doubao (any window/popup of Doubao process)

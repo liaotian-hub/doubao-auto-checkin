@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="${1:-1.4.0}"
+VERSION="${1:-1.4.1}"
 
 APP_NAME="豆包每日自动签到助手"
 EXEC_NAME="DoubaoAutoCheckIn"

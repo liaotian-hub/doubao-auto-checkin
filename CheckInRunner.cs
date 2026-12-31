@@ -126,6 +126,7 @@ namespace DailyCheckIn
             double cardGraceAfterUiReadySeconds = wasAlreadyRunning ? 4.0 : 12.0;
             var scanSw = Stopwatch.StartNew();
             Stopwatch uiReadySw = null;
+            bool incentiveAlreadyTried = false;
             int scanCount = 0;
 
             while (scanSw.Elapsed.TotalSeconds < maxWaitSeconds)
@@ -275,6 +276,7 @@ namespace DailyCheckIn
                 {
                     if (uiReadySw != null && uiReadySw.Elapsed.TotalSeconds >= cardGraceAfterUiReadySeconds)
                     {
+                        incentiveAlreadyTried = true;
                         Log("🔍 左下角未弹出签到卡片，正在自动打开「免费用豆包工作」核验官方真实签到状态...");
                         var verified = VerifyOrCheckInViaIncentivePage(hWnd, state, today, postAction, token);
                         if (verified != null) return verified;
@@ -293,8 +295,8 @@ namespace DailyCheckIn
                 SleepCancellable(sleepMs, token);
             }
 
-            // Final fallback: if UI became ready near timeout, still check official task page once
-            if (!token.IsCancellationRequested && NativeWin32.IsDesktopUnlocked())
+            // Final fallback: only if we didn't already try the official task page
+            if (!incentiveAlreadyTried && !token.IsCancellationRequested && NativeWin32.IsDesktopUnlocked())
             {
                 NativeWin32.RECT finalRect;
                 if (NativeWin32.IsWindowReadyForAction(hWnd, out finalRect))
@@ -323,7 +325,7 @@ namespace DailyCheckIn
 
             if (inspect.Status == IncentivePageStatus.NotLoaded)
             {
-                // Step 1: Click bottom-left user profile button to open the menu
+                // Step 1: Open bottom-left user profile menu (try UIA Invoke first, and if menu didn't pop up, perform real click!)
                 Point profilePt;
                 var profileBtn = RecognitionEngine.FindBottomLeftProfileButton(hWnd, winRect, out profilePt);
                 if (profileBtn == null)
@@ -332,29 +334,46 @@ namespace DailyCheckIn
                     return null;
                 }
 
-                if (!RecognitionEngine.TryInvokeUiaElement(profileBtn))
+                string[] menuKeywords = new[] { "免费用豆包工作", "免费用豆包", "免费领额度" };
+                Point menuPt = Point.Empty;
+                System.Windows.Automation.AutomationElement menuItem = null;
+
+                if (RecognitionEngine.TryInvokeUiaElement(profileBtn))
                 {
+                    SleepCancellable(600, token);
+                    menuItem = RecognitionEngine.FindMenuItemInDoubao(hWnd, menuKeywords, out menuPt);
+                }
+
+                if (menuItem == null && !profilePt.IsEmpty)
+                {
+                    // React popup triggers often require a real mouse click instead of UIA Invoke
                     string failReason;
                     NativeWin32.TryClick(hWnd, profilePt, token, out failReason);
+                    SleepCancellable(800, token);
+                    menuItem = RecognitionEngine.FindMenuItemInDoubao(hWnd, menuKeywords, out menuPt);
                 }
-                SleepCancellable(900, token);
 
-                // Step 2: Click "免费用豆包工作" in the popped-up menu
-                Point menuPt;
-                var menuItem = RecognitionEngine.FindMenuItemInDoubao(
-                    hWnd, new[] { "免费用豆包工作", "免费用豆包", "免费领额度" }, out menuPt);
                 if (menuItem == null)
                 {
                     Log("ℹ️ 展开菜单中未找到「免费用豆包工作」入口（可能未登录或无活动入口）。");
-                    // Dismiss menu by clicking profile button again or leave cleanly
                     return null;
                 }
 
                 Log("📋 已找到入口「免费用豆包工作」，正在打开核验今日签到状态...");
-                if (!RecognitionEngine.TryInvokeUiaElement(menuItem))
+                bool clickedMenu = false;
+                if (!menuPt.IsEmpty)
                 {
+                    // Click popup menu item directly WITHOUT sending Alt/BringToFront (which would dismiss the menu!)
                     string failReason;
-                    NativeWin32.TryClick(hWnd, menuPt, token, out failReason);
+                    clickedMenu = NativeWin32.TryClickPopupItem(hWnd, menuPt, token, out failReason);
+                    if (!clickedMenu)
+                    {
+                        Log("ℹ️ 菜单项直接点击未执行（" + failReason + "），尝试 UIA 触发...");
+                    }
+                }
+                if (!clickedMenu)
+                {
+                    RecognitionEngine.TryInvokeUiaElement(menuItem);
                 }
                 openedByUs = true;
 

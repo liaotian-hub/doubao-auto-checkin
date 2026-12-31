@@ -36,6 +36,17 @@ namespace DailyCheckIn
                 return res.Success ? 0 : 1;
             }
 
+            if (args != null && args.Length >= 1 && string.Equals(args[0], "--run-once", StringComparison.OrdinalIgnoreCase))
+            {
+                var cfg = StorageManager.LoadConfig();
+                var st = StorageManager.LoadState();
+                var runner = new CheckInRunner();
+                runner.OnLog += msg => Console.WriteLine(msg);
+                var r = runner.RunDoubao(cfg, st, forceManual: true, token: CancellationToken.None);
+                Console.WriteLine("FINAL_STATUS=" + r.Status + " MSG=" + r.Message);
+                return r.CountsAsDoneToday ? 0 : 1;
+            }
+
             bool isAutoStart = false;
             bool isJustUpdated = false;
             if (args != null)

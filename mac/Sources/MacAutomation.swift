@@ -188,13 +188,17 @@ enum MacAutomation {
     }
 
     static func tryClick(_ point: CGPoint, app: NSRunningApplication, in win: TargetWindowInfo,
+                         refocus: Bool = true,
                          cancelled: () -> Bool) -> Bool {
         guard !cancelled(), !isScreenLocked(), !app.isHidden, !app.isTerminated else { return false }
         let original = CGEvent(source: nil)?.location
 
-        bringToFront(app: app)
-        Thread.sleep(forTimeInterval: 0.08)
-        guard !cancelled(), !isScreenLocked(), targetAtPoint(win, point),
+        if refocus {
+            bringToFront(app: app)
+            Thread.sleep(forTimeInterval: 0.08)
+        }
+        guard !cancelled(), !isScreenLocked(),
+              (!refocus || targetAtPoint(win, point)),
               let src = CGEventSource(stateID: .hidSystemState),
               let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
               let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),

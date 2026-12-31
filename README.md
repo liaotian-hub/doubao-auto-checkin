@@ -34,12 +34,12 @@
 前往本仓库右侧 [**Releases**](https://github.com/liaotian-hub/doubao-auto-checkin/releases) 页面下载对应系统版本：
 
 ### Windows 用户（Win10 / Win11 64 位）
-1. 下载 `DoubaoAutoCheckIn-v1.4.0-win-x64.zip`（推荐，含使用说明）或单文件 `DoubaoAutoCheckIn-v1.4.0-win-x64.exe`。
+1. 下载 `DoubaoAutoCheckIn-v1.4.1-win-x64.zip`（推荐，含使用说明）或单文件 `DoubaoAutoCheckIn-v1.4.1-win-x64.exe`。
 2. 解压后放到固定目录（如 `D:\工具\` 或桌面），双击打开。
 3. 确认已自动识别本机豆包路径，点击 **「▶ 立即签到测试」** 即可验证；关闭窗口会自动隐藏到右下角托盘继续守护（请勿右键退出）。
 
 ### macOS 用户（MacBook Air / Pro，M1~M4 与 Intel 通用）
-1. 下载 `DoubaoAutoCheckIn-v1.4.0-macos-universal.zip`，解压后将 **「豆包每日自动签到助手.app」** 拖入 **「应用程序 (Applications)」** 文件夹。
+1. 下载 `DoubaoAutoCheckIn-v1.4.1-macos-universal.zip`，解压后将 **「豆包每日自动签到助手.app」** 拖入 **「应用程序 (Applications)」** 文件夹。
 2. 当前构建没有开发者公证。请核对来源，遇到系统安全提示时先停止，必要时从已审查的源码自行构建。
 3. **核对权限**：主界面顶部内置一键跳转按钮，开启 **「辅助功能」**（模拟点击）和 **「屏幕录制」**（使用本地 Vision OCR 时需要）权限后重启一次助手。
 4. 点击 **「▶ 立即签到测试」** 验证，之后关闭窗口即常驻顶部菜单栏守护。
@@ -47,6 +47,11 @@
 ---
 
 ## 更新日志
+
+### v1.4.1
+- **实机验证通过并修复官方任务页打开链路**：
+  - 使用 UIA 全树精准查找（从 DOM 末尾优先检索 React Portal 弹出菜单，解决聊天记录长时末尾弹出菜单被截断的问题）；
+  - 点击弹出菜单项时采用无 `Alt`/无重夺焦点的 `TryClickPopupItem`（避免触发 `Alt` 导致刚展开的菜单自动关闭），经本机端到端实测 100% 自动打开 → 权威核验 → 关闭临时标签页 → 自动最小化。
 
 ### v1.4.0
 - **重磅新增：官方「免费用豆包工作」任务页权威签到状态核验与自动补签（Windows + macOS 双平台）**：
