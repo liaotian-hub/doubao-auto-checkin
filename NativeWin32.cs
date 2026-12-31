@@ -60,6 +60,14 @@ namespace DailyCheckIn
         private const int SM_YVIRTUALSCREEN = 77;
         private const int SM_CXVIRTUALSCREEN = 78;
         private const int SM_CYVIRTUALSCREEN = 79;
+        private const byte VK_MENU = 0x12;
+        private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+        private const uint KEYEVENTF_KEYUP = 0x0002;
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        private static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_SHOWWINDOW = 0x0040;
 
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -92,6 +100,12 @@ namespace DailyCheckIn
 
         [DllImport("user32.dll")]
         private static extern bool BringWindowToTop(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
@@ -192,7 +206,7 @@ namespace DailyCheckIn
             if (pids.Count == 0) return IntPtr.Zero;
 
             IntPtr bestHwnd = IntPtr.Zero;
-            long bestArea = 0;
+            long bestScore = 0;
 
             EnumWindows((hWnd, lParam) =>
             {
@@ -204,17 +218,22 @@ namespace DailyCheckIn
                 bool iconic = IsIconic(hWnd);
                 if (!visible && !iconic) return true;
 
+                var sb = new StringBuilder(256);
+                GetWindowText(hWnd, sb, sb.Capacity);
+                string title = sb.ToString();
+                bool hasDoubaoTitle = title.IndexOf("豆包", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("Doubao", StringComparison.OrdinalIgnoreCase) >= 0;
+
                 RECT rc;
                 if (!GetWindowBounds(hWnd, out rc)) return true;
 
                 // Iconic window has tiny/negative coordinates, still valid candidate if no visible window exists
                 if (iconic)
                 {
-                    if (bestHwnd == IntPtr.Zero)
+                    if (bestHwnd == IntPtr.Zero && title.Length > 0)
                     {
-                        var sb = new StringBuilder(256);
-                        GetWindowText(hWnd, sb, sb.Capacity);
-                        if (sb.Length > 0) bestHwnd = hWnd;
+                        bestHwnd = hWnd;
+                        bestScore = hasDoubaoTitle ? 10 : 1;
                     }
                     return true;
                 }
@@ -223,10 +242,11 @@ namespace DailyCheckIn
                 int h = rc.Height;
                 if (w < 300 || h < 250) return true;
 
-                long area = (long)w * h;
-                if (area > bestArea)
+                // Strongly prefer the real main window titled "豆包" over unnamed helper Chrome_WidgetWin_0 windows
+                long score = (long)w * h + (hasDoubaoTitle ? 100000000L : 0L);
+                if (score > bestScore)
                 {
-                    bestArea = area;
+                    bestScore = score;
                     bestHwnd = hWnd;
                 }
                 return true;
@@ -278,6 +298,14 @@ namespace DailyCheckIn
                 }
                 try
                 {
+                    // Bypass Windows background foreground lock reliably when launched silently from tray
+                    if (GetForegroundWindow() != hWnd)
+                    {
+                        keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY, UIntPtr.Zero);
+                        keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, UIntPtr.Zero);
+                    }
+                    SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                    SetWindowPos(hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
                     BringWindowToTop(hWnd);
                     SetForegroundWindow(hWnd);
                 }
@@ -371,37 +399,105 @@ namespace DailyCheckIn
             return !token.IsCancellationRequested;
         }
 
-        public static bool TryClick(IntPtr hWnd, Point point, CancellationToken token)
+        public static bool IsSameAppWindow(IntPtr targetHwnd, IntPtr hitHwnd)
         {
-            if (token.IsCancellationRequested || !IsDesktopUnlocked()) return false;
+            if (hitHwnd == IntPtr.Zero) return false;
+            if (hitHwnd == targetHwnd) return true;
+            IntPtr hitRoot = GetAncestor(hitHwnd, 2);
+            if (hitRoot == targetHwnd) return true;
+            IntPtr hitOwner = GetAncestor(hitHwnd, 3);
+            if (hitOwner == targetHwnd) return true;
+
+            try
+            {
+                uint targetPid, hitPid;
+                GetWindowThreadProcessId(targetHwnd, out targetPid);
+                GetWindowThreadProcessId(hitHwnd, out hitPid);
+                if (targetPid == hitPid && targetPid != 0) return true;
+                if (targetPid != 0 && hitPid != 0)
+                {
+                    using (var p1 = Process.GetProcessById((int)targetPid))
+                    using (var p2 = Process.GetProcessById((int)hitPid))
+                    {
+                        return string.Equals(p1.ProcessName, p2.ProcessName, StringComparison.OrdinalIgnoreCase);
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static string DescribeWindowAt(Point point)
+        {
+            try
+            {
+                IntPtr hit = WindowFromPoint(new POINT { X = point.X, Y = point.Y });
+                if (hit == IntPtr.Zero) return "无窗口";
+                IntPtr root = GetAncestor(hit, 2);
+                IntPtr w = root != IntPtr.Zero ? root : hit;
+                uint pid;
+                GetWindowThreadProcessId(w, out pid);
+                string pname = "unknown";
+                try { using (var p = Process.GetProcessById((int)pid)) pname = p.ProcessName; } catch { }
+                var sb = new StringBuilder(128);
+                GetWindowText(w, sb, sb.Capacity);
+                return string.Format("{0}[{1}]", pname, sb.ToString());
+            }
+            catch { return "未知窗口"; }
+        }
+
+        public static bool TryClick(IntPtr hWnd, Point point, CancellationToken token, out string failReason)
+        {
+            failReason = "";
+            if (token.IsCancellationRequested || !IsDesktopUnlocked())
+            {
+                failReason = "已取消或锁屏";
+                return false;
+            }
 
             RECT bounds;
-            if (!IsWindowReadyForAction(hWnd, out bounds)) return false;
+            if (!IsWindowReadyForAction(hWnd, out bounds))
+            {
+                failReason = "豆包窗口不可见或已最小化";
+                return false;
+            }
 
             POINT orig;
             bool hasOrig = GetCursorPos(out orig);
             POINT target = new POINT { X = point.X, Y = point.Y };
 
             BringToFront(hWnd);
-            if (token.WaitHandle.WaitOne(80)) return false;
+            if (token.WaitHandle.WaitOne(120)) { failReason = "已取消"; return false; }
 
-            if (!IsWindowReadyForAction(hWnd, out bounds)) return false;
+            if (!IsWindowReadyForAction(hWnd, out bounds))
+            {
+                failReason = "豆包窗口已隐藏或最小化";
+                return false;
+            }
             if (point.X < bounds.Left || point.X > bounds.Right || point.Y < bounds.Top || point.Y > bounds.Bottom)
+            {
+                failReason = string.Format("目标点({0},{1})超出窗口范围({2},{3},{4}x{5})", point.X, point.Y, bounds.Left, bounds.Top, bounds.Width, bounds.Height);
                 return false;
+            }
 
-            // Safety check: confirm the target screen point belongs to Doubao window (not another popup covering it)
+            // Safety check: confirm the target screen point belongs to Doubao (any window/popup of Doubao process)
             IntPtr hitWnd = WindowFromPoint(target);
-            IntPtr hitRoot = hitWnd != IntPtr.Zero ? GetAncestor(hitWnd, 2) : IntPtr.Zero;
-            if (hitRoot != hWnd && hitWnd != hWnd)
+            if (!IsSameAppWindow(hWnd, hitWnd))
+            {
+                failReason = "目标点被窗口 " + DescribeWindowAt(point) + " 遮挡";
                 return false;
+            }
 
-            if (!SetCursorPos(point.X, point.Y)) return false;
+            if (!SetCursorPos(point.X, point.Y))
+            {
+                failReason = "移动鼠标失败";
+                return false;
+            }
             try
             {
-                if (token.WaitHandle.WaitOne(50)) return false;
-                if (!IsDesktopUnlocked()) return false;
+                if (token.WaitHandle.WaitOne(50)) { failReason = "已取消"; return false; }
+                if (!IsDesktopUnlocked()) { failReason = "系统已锁屏"; return false; }
 
-                // Ensure cursor is right on target right before clicking (in case user moved mouse during those 50ms)
                 SetCursorPos(point.X, point.Y);
 
                 var inputs = new INPUT[2];
@@ -409,14 +505,15 @@ namespace DailyCheckIn
                 inputs[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
                 inputs[1].type = INPUT_MOUSE;
                 inputs[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
-                return SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT))) == 2;
+                bool ok = SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT))) == 2;
+                if (!ok) failReason = "SendInput 发送点击失败";
+                return ok;
             }
             finally
             {
                 Thread.Sleep(50);
                 if (hasOrig)
                 {
-                    // Restore user's cursor gently only if cursor is still near the button (didn't yank away)
                     POINT cur;
                     if (GetCursorPos(out cur) && Math.Abs(cur.X - point.X) <= 30 && Math.Abs(cur.Y - point.Y) <= 30)
                     {

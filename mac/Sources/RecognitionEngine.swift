@@ -15,6 +15,15 @@ struct DetectionResult {
     let screenPoint: CGPoint
     let source: String
     let detail: String
+    let axElement: AXUIElement?
+
+    init(outcome: DetectionOutcome, screenPoint: CGPoint, source: String, detail: String, axElement: AXUIElement? = nil) {
+        self.outcome = outcome
+        self.screenPoint = screenPoint
+        self.source = source
+        self.detail = detail
+        self.axElement = axElement
+    }
 }
 
 private struct OcrTextHit {
@@ -137,6 +146,25 @@ enum RecognitionEngine {
         return ctx.createCGImage(output, from: output.extent)
     }
 
+    static func tryPressAxElement(_ el: AXUIElement?) -> Bool {
+        guard let el = el else { return false }
+        var cur: AXUIElement? = el
+        for _ in 0..<3 {
+            guard let node = cur else { break }
+            if AXUIElementPerformAction(node, kAXPressAction as CFString) == .success {
+                return true
+            }
+            var parentVal: CFTypeRef?
+            if AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parentVal) == .success,
+               let p = parentVal {
+                cur = (p as! AXUIElement)
+            } else {
+                break
+            }
+        }
+        return false
+    }
+
     private static func tryDetectByAccessibility(pid: pid_t, roi: CGRect) -> DetectionResult {
         guard Permissions.isAccessibilityTrusted(prompt: false) else {
             return DetectionResult(outcome: .notFound, screenPoint: .zero, source: "AX", detail: "")
@@ -171,7 +199,7 @@ enum RecognitionEngine {
                         return DetectionResult(outcome: .alreadySignedIn, screenPoint: .zero, source: "AX", detail: "辅助功能检测到[\(text)]")
                     }
                     if isDoubaoButtonText(text) {
-                        return DetectionResult(outcome: .foundButton, screenPoint: center, source: "AX", detail: "辅助功能定位到按钮[\(text)]")
+                        return DetectionResult(outcome: .foundButton, screenPoint: center, source: "AX", detail: "辅助功能定位到按钮[\(text)]", axElement: el)
                     }
                 }
             }

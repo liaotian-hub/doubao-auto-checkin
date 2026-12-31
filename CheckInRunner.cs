@@ -146,40 +146,57 @@ namespace DailyCheckIn
                     Log(string.Format("🎯 识别到按钮（{0}）：{1}，坐标 ({2}, {3})",
                         det.Source, det.Detail, det.ScreenClickPoint.X, det.ScreenClickPoint.Y));
 
-                    if (!NativeWin32.WaitForBriefMousePause(2000, token))
-                        return new CheckResult { Status = CheckResultStatus.Failed, Message = "已取消" };
-
-                    // Respect user if they closed/minimized Doubao while we waited
-                    if (!NativeWin32.IsWindowReadyForAction(hWnd, out winRect))
+                    // Strategy 1 (Best): Direct UIA InvokePattern — works even if another window is on top and doesn't touch mouse!
+                    bool clicked = false;
+                    if (det.UiaElement != null && RecognitionEngine.TryInvokeUiaElement(det.UiaElement))
                     {
-                        Log("ℹ️ 检测到你已关闭或最小化豆包窗口，立即停止本轮签到。");
-                        return new CheckResult { Status = CheckResultStatus.UserDismissed, Message = "已手动关闭豆包，今日暂停自动打扰" };
+                        clicked = true;
+                        Log("⚡ 已通过 UIA 无障碍接口直接触发「立即签到」（免抢焦点/不动鼠标），等待核验...");
                     }
-
-                    // Re-detect right before clicking so coordinates stay accurate
-                    var fresh = RecognitionEngine.DetectDoubao(hWnd, winRect);
-                    if (fresh.Outcome == DetectionOutcome.AlreadySignedIn)
+                    else
                     {
-                        Log("✅ " + fresh.Detail);
-                        FinishWindow(hWnd, postAction);
-                        SaveOutcome(state, today, CheckResultStatus.AlreadyDone, "今日已签到");
-                        return new CheckResult { Status = CheckResultStatus.AlreadyDone, Message = "今日已签到" };
-                    }
-                    Point clickPt = fresh.Outcome == DetectionOutcome.FoundButton ? fresh.ScreenClickPoint : det.ScreenClickPoint;
+                        if (!NativeWin32.WaitForBriefMousePause(2000, token))
+                            return new CheckResult { Status = CheckResultStatus.Failed, Message = "已取消" };
 
-                    if (!NativeWin32.TryClick(hWnd, clickPt, token))
-                    {
+                        // Respect user if they closed/minimized Doubao while we waited
                         if (!NativeWin32.IsWindowReadyForAction(hWnd, out winRect))
                         {
-                            Log("ℹ️ 检测到豆包窗口已关闭/最小化，停止重试。");
+                            Log("ℹ️ 检测到你已关闭或最小化豆包窗口，立即停止本轮签到。");
                             return new CheckResult { Status = CheckResultStatus.UserDismissed, Message = "已手动关闭豆包，今日暂停自动打扰" };
                         }
-                        Log("⚠️ 目标区域暂时被其他窗口遮挡，1 秒后重试...");
-                        SleepCancellable(1000, token);
-                        continue;
+
+                        // Re-detect right before clicking so coordinates stay accurate
+                        var fresh = RecognitionEngine.DetectDoubao(hWnd, winRect);
+                        if (fresh.Outcome == DetectionOutcome.AlreadySignedIn)
+                        {
+                            Log("✅ " + fresh.Detail);
+                            FinishWindow(hWnd, postAction);
+                            SaveOutcome(state, today, CheckResultStatus.AlreadyDone, "今日已签到");
+                            return new CheckResult { Status = CheckResultStatus.AlreadyDone, Message = "今日已签到" };
+                        }
+                        Point clickPt = fresh.Outcome == DetectionOutcome.FoundButton ? fresh.ScreenClickPoint : det.ScreenClickPoint;
+
+                        string failReason;
+                        if (NativeWin32.TryClick(hWnd, clickPt, token, out failReason))
+                        {
+                            clicked = true;
+                            Log("🖱️ 已点击「立即签到」，等待签到结果核验...");
+                        }
+                        else
+                        {
+                            if (!NativeWin32.IsWindowReadyForAction(hWnd, out winRect))
+                            {
+                                Log("ℹ️ 检测到豆包窗口已关闭/最小化，停止重试。");
+                                return new CheckResult { Status = CheckResultStatus.UserDismissed, Message = "已手动关闭豆包，今日暂停自动打扰" };
+                            }
+                            Log("⚠️ 本次点击未执行（" + failReason + "），1 秒后重试...");
+                            SleepCancellable(1000, token);
+                            continue;
+                        }
                     }
 
-                    Log("🖱️ 已点击「立即签到」，等待签到结果核验...");
+                    if (!clicked) continue;
+
                     int vanishedConfirmCount = 0;
                     for (int attempt = 0; attempt < 3; attempt++)
                     {
@@ -188,7 +205,6 @@ namespace DailyCheckIn
                         NativeWin32.RECT curRect;
                         if (!NativeWin32.IsWindowReadyForAction(hWnd, out curRect))
                         {
-                            // User already closed/minimized Doubao right after clicking
                             Log("ℹ️ 豆包窗口已关闭/最小化，结束核验。");
                             SaveOutcome(state, today, CheckResultStatus.Success, "已点击签到");
                             return new CheckResult { Status = CheckResultStatus.Success, Message = "已点击签到" };
@@ -203,8 +219,6 @@ namespace DailyCheckIn
                         }
                         if (verify.Outcome == DetectionOutcome.NotFound)
                         {
-                            // Doubao often dismisses the sign-in card immediately after successful check-in.
-                            // Confirm twice in a row while Doubao is still visible on screen.
                             vanishedConfirmCount++;
                             if (vanishedConfirmCount >= 2)
                             {
@@ -217,6 +231,20 @@ namespace DailyCheckIn
                         else
                         {
                             vanishedConfirmCount = 0;
+                            // If UIA Invoke didn't trigger React onClick, fall back to real mouse click on next loop iteration!
+                            if (attempt == 1 && det.UiaElement != null)
+                            {
+                                Log("ℹ️ UIA 直接调用未生效，自动切换为真实鼠标点击重试...");
+                                string failReason2;
+                                if (NativeWin32.TryClick(hWnd, verify.ScreenClickPoint, token, out failReason2))
+                                {
+                                    Log("🖱️ 已补发真实鼠标点击，继续核验...");
+                                }
+                                else
+                                {
+                                    Log("⚠️ 补发点击未执行：" + failReason2);
+                                }
+                            }
                         }
                     }
                     return Pending(state, today, "已点击，但按钮仍在，请在豆包内确认");

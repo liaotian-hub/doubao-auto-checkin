@@ -180,7 +180,9 @@ enum MacAutomation {
             guard let box = item[kCGWindowBounds as String] as? [String: Any],
                   let bounds = CGRect(dictionaryRepresentation: box as CFDictionary),
                   bounds.contains(point), (item[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { continue }
-            return (item[kCGWindowNumber as String] as? CGWindowID) == win.windowID
+            if let wid = item[kCGWindowNumber as String] as? CGWindowID, wid == win.windowID { return true }
+            if let pid = item[kCGWindowOwnerPID as String] as? pid_t, pid == win.ownerPID { return true }
+            return false
         }
         return false
     }

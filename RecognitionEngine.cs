@@ -43,6 +43,7 @@ namespace DailyCheckIn
         public Point ScreenClickPoint { get; set; }
         public string Source { get; set; }
         public string Detail { get; set; }
+        public AutomationElement UiaElement { get; set; }
     }
 
     public static class RecognitionEngine
@@ -170,6 +171,32 @@ namespace DailyCheckIn
             };
         }
 
+        public static bool TryInvokeUiaElement(AutomationElement element)
+        {
+            if (element == null) return false;
+            try
+            {
+                // Try invoking the matched element itself or its immediate Button parent
+                AutomationElement cur = element;
+                for (int depth = 0; depth < 3 && cur != null; depth++)
+                {
+                    object patternObj;
+                    if (cur.TryGetCurrentPattern(InvokePattern.Pattern, out patternObj))
+                    {
+                        var inv = patternObj as InvokePattern;
+                        if (inv != null)
+                        {
+                            inv.Invoke();
+                            return true;
+                        }
+                    }
+                    cur = TreeWalker.ControlViewWalker.GetParent(cur);
+                }
+            }
+            catch { }
+            return false;
+        }
+
         private static DetectionResult TryDetectDoubaoByUia(IntPtr hWnd, NativeWin32.RECT winRect)
         {
             try
@@ -224,7 +251,8 @@ namespace DailyCheckIn
                             Outcome = DetectionOutcome.FoundButton,
                             ScreenClickPoint = new Point(cx, cy),
                             Source = "UIA",
-                            Detail = "UIA定位到按钮[" + name + "]"
+                            Detail = "UIA定位到按钮[" + name + "]",
+                            UiaElement = el
                         };
                     }
                 }

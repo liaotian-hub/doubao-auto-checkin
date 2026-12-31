@@ -138,40 +138,47 @@ final class CheckInRunner {
                 log(String(format: "🎯 识别到按钮（%@）：%@，坐标 (%.0f, %.0f)",
                            det.source, det.detail, det.screenPoint.x, det.screenPoint.y))
 
-                guard MacAutomation.waitForBriefMousePause(maxWaitSeconds: 2.0, cancelled: { self.cancelRequested }) else {
-                    return CheckResult(status: .failed, message: "已取消")
-                }
+                var usedDirectAx = false
+                if let axEl = det.axElement, RecognitionEngine.tryPressAxElement(axEl) {
+                    usedDirectAx = true
+                    log("⚡ 已通过辅助功能直接触发「立即签到」（免抢焦点/不动鼠标），等待核验…")
+                } else {
+                    guard MacAutomation.waitForBriefMousePause(maxWaitSeconds: 2.0, cancelled: { self.cancelRequested }) else {
+                        return CheckResult(status: .failed, message: "已取消")
+                    }
 
-                if app.isHidden || app.isTerminated {
-                    log("ℹ️ 检测到你已隐藏/关闭豆包，停止本轮签到。")
-                    return CheckResult(status: .userDismissed, message: "已手动关闭豆包，今日暂停自动打扰")
-                }
-                guard let latestWin = MacAutomation.findMainWindow(for: app.processIdentifier) else {
-                    log("ℹ️ 检测到豆包窗口已关闭/最小化，停止本轮签到。")
-                    return CheckResult(status: .userDismissed, message: "已手动关闭豆包，今日暂停自动打扰")
-                }
-                win = latestWin
-
-                let fresh = RecognitionEngine.detectDoubao(window: win)
-                if fresh.outcome == .alreadySignedIn {
-                    log("✅ \(fresh.detail)")
-                    finishWindow(app: app, mode: postAction)
-                    saveOutcome(&state, today: today, status: .alreadyDone, message: "今日已签到")
-                    return CheckResult(status: .alreadyDone, message: "今日已签到")
-                }
-                let clickPt = (fresh.outcome == .foundButton) ? fresh.screenPoint : det.screenPoint
-
-                guard MacAutomation.tryClick(clickPt, app: app, in: win, cancelled: { self.cancelRequested }) else {
-                    if app.isHidden || app.isTerminated || MacAutomation.findMainWindow(for: app.processIdentifier) == nil {
-                        log("ℹ️ 检测到豆包窗口已关闭/隐藏，停止重试。")
+                    if app.isHidden || app.isTerminated {
+                        log("ℹ️ 检测到你已隐藏/关闭豆包，停止本轮签到。")
                         return CheckResult(status: .userDismissed, message: "已手动关闭豆包，今日暂停自动打扰")
                     }
-                    log("⚠️ 目标区域暂时被其他窗口遮挡，1 秒后重试...")
-                    sleepCancellable(1.0)
-                    continue
+                    guard let latestWin = MacAutomation.findMainWindow(for: app.processIdentifier) else {
+                        log("ℹ️ 检测到豆包窗口已关闭/最小化，停止本轮签到。")
+                        return CheckResult(status: .userDismissed, message: "已手动关闭豆包，今日暂停自动打扰")
+                    }
+                    win = latestWin
+
+                    let fresh = RecognitionEngine.detectDoubao(window: win)
+                    if fresh.outcome == .alreadySignedIn {
+                        log("✅ \(fresh.detail)")
+                        finishWindow(app: app, mode: postAction)
+                        saveOutcome(&state, today: today, status: .alreadyDone, message: "今日已签到")
+                        return CheckResult(status: .alreadyDone, message: "今日已签到")
+                    }
+                    let clickPt = (fresh.outcome == .foundButton) ? fresh.screenPoint : det.screenPoint
+
+                    guard MacAutomation.tryClick(clickPt, app: app, in: win, cancelled: { self.cancelRequested }) else {
+                        if app.isHidden || app.isTerminated || MacAutomation.findMainWindow(for: app.processIdentifier) == nil {
+                            log("ℹ️ 检测到豆包窗口已关闭/隐藏，停止重试。")
+                            return CheckResult(status: .userDismissed, message: "已手动关闭豆包，今日暂停自动打扰")
+                        }
+                        log("⚠️ 目标区域暂时被其他窗口遮挡，1 秒后重试...")
+                        sleepCancellable(1.0)
+                        continue
+                    }
+
+                    log("🖱️ 已点击「立即签到」，等待签到结果核验…")
                 }
 
-                log("🖱️ 已点击「立即签到」，等待签到结果核验…")
                 var vanishedConfirmCount = 0
                 for attempt in 0..<3 {
                     sleepCancellable(attempt == 0 ? 1.8 : 1.0)
@@ -202,6 +209,10 @@ final class CheckInRunner {
                         }
                     } else {
                         vanishedConfirmCount = 0
+                        if attempt == 1 && usedDirectAx {
+                            log("ℹ️ 辅助功能直接触发未生效，自动切换为真实鼠标点击重试…")
+                            _ = MacAutomation.tryClick(verify.screenPoint, app: app, in: win, cancelled: { self.cancelRequested })
+                        }
                     }
                 }
                 return pending(&state, today, "已点击，但按钮仍在，请在豆包内确认")

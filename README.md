@@ -34,12 +34,12 @@
 前往本仓库右侧 [**Releases**](https://github.com/liaotian-hub/doubao-auto-checkin/releases) 页面下载对应系统版本：
 
 ### Windows 用户（Win10 / Win11 64 位）
-1. 下载 `DoubaoAutoCheckIn-v1.3.2-win-x64.zip`（推荐，含使用说明）或单文件 `DoubaoAutoCheckIn-v1.3.2-win-x64.exe`。
+1. 下载 `DoubaoAutoCheckIn-v1.3.3-win-x64.zip`（推荐，含使用说明）或单文件 `DoubaoAutoCheckIn-v1.3.3-win-x64.exe`。
 2. 解压后放到固定目录（如 `D:\工具\` 或桌面），双击打开。
 3. 确认已自动识别本机豆包路径，点击 **「▶ 立即签到测试」** 即可验证；关闭窗口会自动隐藏到右下角托盘继续守护（请勿右键退出）。
 
 ### macOS 用户（MacBook Air / Pro，M1~M4 与 Intel 通用）
-1. 下载 `DoubaoAutoCheckIn-v1.3.2-macos-universal.zip`，解压后将 **「豆包每日自动签到助手.app」** 拖入 **「应用程序 (Applications)」** 文件夹。
+1. 下载 `DoubaoAutoCheckIn-v1.3.3-macos-universal.zip`，解压后将 **「豆包每日自动签到助手.app」** 拖入 **「应用程序 (Applications)」** 文件夹。
 2. 当前构建没有开发者公证。请核对来源，遇到系统安全提示时先停止，必要时从已审查的源码自行构建。
 3. **核对权限**：主界面顶部内置一键跳转按钮，开启 **「辅助功能」**（模拟点击）和 **「屏幕录制」**（使用本地 Vision OCR 时需要）权限后重启一次助手。
 4. 点击 **「▶ 立即签到测试」** 验证，之后关闭窗口即常驻顶部菜单栏守护。
@@ -47,6 +47,12 @@
 ---
 
 ## 更新日志
+
+### v1.3.3
+- **重磅升级：新增 UIA / AX 无障碍直接触发点击（免抢焦点、不怕窗口遮挡、不动鼠标！）**：
+  - 识别到「立即签到」控件后优先调用原生 `InvokePattern` / `kAXPressAction` 直接触发，彻底解决开机后台启动时因 Windows 前台焦点锁导致连续误报“目标区域被遮挡”而无法点击的 Bug；若直接调用未生效自动无缝回退真实鼠标点击；
+- **修复多进程窗口归属误判与后台置顶**：
+  - 优先精准匹配标题含「豆包」的主窗口，放行同属豆包进程的所有浮层/子弹窗；增强后台静默启动时的前台置顶能力，并在日志中精确输出遮挡窗口名称方便排查。
 
 ### v1.3.2
 - **修复关闭豆包后每隔 2 秒又被强行弹回来的 Bug（Windows + macOS 双平台）**：
